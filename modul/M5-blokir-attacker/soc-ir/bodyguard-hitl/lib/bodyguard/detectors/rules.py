@@ -29,7 +29,8 @@ DEFAULT_RULES = {
          "files": ["php"], "where": ["data", "code"], "desc": "pemanggilan fungsi dari input HTTP"},
         {"id": "WS-FAMILY", "severity": "critical",
          "pattern": r"(?i)(?:File" r"sMan|b3" r"74k|WSO\s?[0-9]|c99s" r"hell|r57s" r"hell|IndoX" r"ploit|Mis" r"ter\s?Spy|Anonym" r"ousFox|0byt" r"3m1n1|alfa\s?team|tinyfilemanager)",
-         "files": ["php", "image", "other"], "where": ["data", "code"], "desc": "penanda keluarga webshell"},
+         # hanya PHP: pola pendek seperti "WSO 1" muncul kebetulan di data biner gambar/PDF (salah tanda massal)
+         "files": ["php"], "where": ["data", "code"], "desc": "penanda keluarga webshell"},
         {"id": "WS-UPLOADER", "severity": "high", "pattern": r"(?i)move_uplo" r"aded_file\s*\(\s*\$_FILES",
          "files": ["php"], "where": ["data"], "desc": "uploader di folder data"},
         {"id": "WS-HALT-COMPILER", "severity": "high", "pattern": r"(?i)__halt_" r"compiler\s*\(",

@@ -34,7 +34,7 @@ IZ=/etc/nginx/conf.d/uji-izin.conf
 if [ -f "$IZ" ]; then
   cp -p "$IZ" "$IZ.lama"
   { echo "# dibuat oleh salin-uji.py / ip-kantor-sync.sh: IP yang boleh membuka situs salinan uji-*."
-    echo 'map $http_cf_connecting_ip $uji_boleh {'; echo '    default 0;'
+    echo 'geo $uji_boleh {'; echo '    default 0;'
     for x in $baru; do echo "    $x 1;"; done; echo '}'; } > "$IZ"
   if nginx -t >/dev/null 2>&1; then systemctl reload nginx; rm -f "$IZ.lama"; else mv "$IZ.lama" "$IZ"; echo "[WARN] nginx -t gagal, uji-izin.conf dikembalikan"; fi
 fi

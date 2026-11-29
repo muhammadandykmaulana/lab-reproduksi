@@ -12,9 +12,15 @@
 #   RESTORE_DUMP=/path/x.sql.gz backup-verify.sh --restore-test    pilih dump tertentu
 #   backup-verify.sh --berkas F         periksa satu berkas saja (dipakai backup_vps.py sebelum mengirim zip VPS)
 #   backup-verify.sh --lolos-hari-ini   kode 0 bila verifikasi harian hari ini PASS (syarat rclone dan rotasi)
+#   backup-verify.sh --penuh            seperti harian, tetapi SEMUA zip diuji CRC penuh (jadwal mingguan)
+# Zip lebih besar dari BV_BESAR_GB (bawaan 5) pada verifikasi harian hanya dicek daftar isinya (unzip -l, beberapa
+# detik); uji CRC penuh (unzip -t) dilakukan oleh --penuh, mis. cron Jumat 19:30. --berkas selalu uji penuh.
 # Bila verifikasi harian tanpa FAIL, dibuat penanda $STATE_DIR/lolos-YYYY-MM-DD. Pengiriman ke tingkat 2/3
 # dan rotasi oleh cek-disk.py hanya berjalan bila penanda hari ini ada (Gambar 3.3).
 # Folder: BACKUP_WEB_DIR (bawaan /var/opt/BACKUP/web), BACKUP_DB_DIR (/var/opt/BACKUP/DB), BACKUP_VPS_DIR (/var/opt/BACKUP/vps)
+# Semua dibaca dari /etc/web-integrity.env, jadi lokasi backup VPS yang lain cukup diisi di sana, mis. BACKUP_VPS_DIR=/home/USER/backup-vps.
+# BV_LEWATI="pola1 pola2" (opsional): kelompok berkas yang sengaja tidak diperiksa (glob nama tanpa tanggal),
+#   mis. BV_LEWATI="tele.*-web.zip" untuk situs yang memang tidak dibackup harian. Dicetak sebagai [INFO].
 # Keluaran [ OK ]/[WARN]/[FAIL]; kode keluar 1 bila ada FAIL. Kirim ke Telegram lewat notify-run.sh.
 set -uo pipefail
 export LC_ALL=C
@@ -25,8 +31,11 @@ VPS=${BACKUP_VPS_DIR:-/var/opt/BACKUP/vps}
 MAX_JAM=${MAX_JAM:-30}
 STATE_DIR=${BV_STATE_DIR:-/var/lib/backup-verify}
 RESTORE=0
+PENUH=${BV_PENUH:-0}
+BESAR=$(( ${BV_BESAR_GB:-5} * 1073741824 ))
 case "${1:-}" in
   --restore-test) RESTORE=1;;
+  --penuh) PENUH=1;;
   --lolos-hari-ini) [ -e "$STATE_DIR/lolos-$(date +%F)" ]; exit $?;;
   --berkas) f=${2:?berkas}; [ -f "$f" ] || { echo "[FAIL] $f tidak ada"; exit 1; }
             BERKAS_MODE=1;;
@@ -45,7 +54,12 @@ cek_isi() {  # $1 = berkas; cetak alasan bila rusak, kode 0 bila utuh
               zcat "$1" 2>/dev/null | tail -c 400 | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "dump terpotong atau KOSONG (tidak ada baris penutup)"; return 1; };;
     *.tar.gz|*.tgz) tar -tzf "$1" >/dev/null 2>&1 || { echo "tar.gz rusak"; return 1; };;
     *.gz)     gzip -t "$1" 2>/dev/null || { echo "gzip rusak"; return 1; };;
-    *.zip)    unzip -tq "$1" >/dev/null 2>&1 || { echo "zip rusak (unzip -t gagal)"; return 1; };;
+    *.zip)    if [ "$PENUH" != 1 ] && [ -z "${BERKAS_MODE:-}" ] && [ "$(stat -c %s "$1")" -gt "$BESAR" ]; then
+                n=$(unzip -l "$1" 2>/dev/null | tail -1 | awk '{print $2}')
+                [ "${n:-0}" -gt 0 ] 2>/dev/null || { echo "zip rusak (daftar isi tidak terbaca)"; return 1; }
+                echo "daftar isi terbaca ($n berkas); uji CRC penuh mingguan (--penuh)"; return 0
+              fi
+              unzip -tq "$1" >/dev/null 2>&1 || { echo "zip rusak (unzip -t gagal)"; return 1; };;
     *.sql)    tail -c 400 "$1" | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "tidak ada penutup 'Dump completed'"; return 1; };;
   esac
   return 0
@@ -69,6 +83,8 @@ for dir in "$WEB" "$DB" "$VPS"; do
     | sort -t$'\t' -k1,1 -k2,2nr > /run/bv.$$ 2>/dev/null || { warn "tidak bisa membaca $dir"; continue; }
   [ -s /run/bv.$$ ] || { if [ "$dir" = "$VPS" ]; then echo "[INFO] $dir kosong (backup VPS tingkat 2 belum diarahkan ke sini)"; else warn "$dir kosong (belum ada backup)"; fi; continue; }
   for g in $(cut -f1 /run/bv.$$ | sort -u); do
+    lewat=""; set -f; for pola in ${BV_LEWATI:-}; do case "$g" in $pola) lewat=1;; esac; done; set +f
+    [ -n "$lewat" ] && { echo "[INFO] $g dilewati (BV_LEWATI)"; continue; }
     mapfile -t baris < <(awk -F'\t' -v g="$g" '$1==g' /run/bv.$$)
     IFS=$'\t' read -r _ t sz mode f <<< "${baris[0]}"
     umur=$(( ( $(date +%s) - ${t%.*} ) / 3600 ))
@@ -83,7 +99,7 @@ for dir in "$WEB" "$DB" "$VPS"; do
       fi
     fi
     case "$mode" in *[1-7]) warn "$g: $(basename "$f") bisa dibaca pengguna lain (izin $mode, sebaiknya 600/640)"; masalah=1;; esac
-    [ -z "$masalah" ] && ok "$g: $(basename "$f") $(human "$sz"), ${umur} jam, utuh"
+    [ -z "$masalah" ] && ok "$g: $(basename "$f") $(human "$sz"), ${umur} jam, ${alasan:-utuh}"
   done
   rm -f /run/bv.$$
   pakai=$(df -P "$dir" | awk 'NR==2{gsub("%","",$5); print $5}')
@@ -124,3 +140,4 @@ if [ "$RESTORE" -eq 0 ]; then
   find "$STATE_DIR" -name 'lolos-*' -mtime +30 -delete 2>/dev/null
 fi
 exit $([ "$NF" -gt 0 ] && echo 1 || echo 0)
+

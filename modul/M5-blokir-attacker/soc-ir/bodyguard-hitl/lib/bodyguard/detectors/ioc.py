@@ -24,6 +24,8 @@ from ..util import log_event
 O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 POLYGLOT_RE = re.compile(rb"(?i)<\?" rb"php|__halt_" rb"compiler\s*\(")
 BENIGN_INDEX_RE = re.compile(rb"\A\s*<\?" rb"php(?:\s*(?://[^\n]*|#[^\n]*|/\*.*?\*/))*\s*(?:\?>)?\s*\Z", re.S)
+# index.php pengalih bawaan aplikasi (mis. SLiMS: <?php header("location:../"); ?>): hanya mengalihkan ke folder induk.
+BENIGN_REDIRECT_RE = re.compile(rb"\A\s*<\?" rb"php\s*header\s*\(\s*([\"'])location:\s*\.\./?\1\s*\)\s*;?\s*(?:\?>)?\s*\Z", re.I)
 SEP = b"\x00\x00BG-SPLIT\x00\x00"
 MAX_DEPTH = 64
 
@@ -240,7 +242,8 @@ class IOCScanner(object):
         sev = max_sev(*([r["severity"] for r, _m in hits] + [r["severity"] for r in fn_hits]))
         first = hits[0][1] if hits else None
         if where == "data" and klass == "php":
-            if not hits and name.lower() == b"index.php" and st.st_size <= 1024 and BENIGN_INDEX_RE.match(data):
+            if not hits and name.lower() == b"index.php" and st.st_size <= 1024 and (BENIGN_INDEX_RE.match(data)
+                                                                                    or BENIGN_REDIRECT_RE.match(data)):
                 return None
             if not hits and self._allowlisted(path_s):
                 return None

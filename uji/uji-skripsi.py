@@ -84,9 +84,9 @@ DEFAULTS = {
     "rclone_remote": "",              # nama remote rclone diakhiri titik dua, mis. gdrive:
     "rclone_web_path": "VPS-Website/WEB",
     "rclone_db_path": "VPS-Website/DB",
-    "backup_web_dir": "/var/opt/BACKUP/web",
-    "backup_db_dir": "/var/opt/BACKUP/DB",
-    "backup_vps_dir": "/var/opt/BACKUP/vps",
+    "backup_web_dir": "",                # kosong = BACKUP_WEB_DIR di /etc/web-integrity.env, lalu /var/opt/BACKUP/web
+    "backup_db_dir": "",                 # kosong = BACKUP_DB_DIR, lalu /var/opt/BACKUP/DB
+    "backup_vps_dir": "",                # kosong = BACKUP_VPS_DIR, lalu /var/opt/BACKUP/vps
     "git_backup_dir": "",
     "cf_env_file": "",
     "mysql_cmd": "mysql",
@@ -1944,11 +1944,11 @@ def k4_captcha():
 def k5_trigger():
     c = Hitung()
     judul("K5 Trigger database OJS (lapisan 3)")
-    db = st("ojs_db") or st("salinan_ojs_db")
+    db = st("ojs_db") or st("salinan_ojs_db") or env_kv("/etc/web-integrity.env", "OJS_DB")
     if not mysql_ada():
         c.skip("klien mysql tidak ada")
         return c
-    if not db:
+    if not db and sys.stdin.isatty():
         db = tanya("  Nama database OJS (Enter = lewati): ")
         if db:
             S["ojs_db"] = db
@@ -1981,6 +1981,35 @@ def k5_trigger():
         else:
             c.warn("%s: trigger %s belum ada -> bash L3-trigger-ojs.sh" % (aturan, t))
     return c
+
+
+def env_kv(path, key):
+    """Baca satu nilai KEY=... dari berkas env (tanpa menjalankan berkasnya)."""
+    try:
+        for ln in open(path, errors="replace"):
+            m = re.match(r'\s*%s\s*=\s*"?([^"\n]*)"?\s*$' % re.escape(key), ln)
+            if m:
+                return m.group(1).strip()
+    except OSError:
+        pass
+    return ""
+
+
+def firewall_3306_terbatas():
+    """Daftar sumber yang diizinkan firewall ke port 3306, atau [] bila ada aturan ACCEPT tanpa sumber (terbuka)."""
+    rc, out = jalankan(["iptables", "-S"], timeout=10)
+    if rc != 0:
+        return []
+    sumber = []
+    for ln in out.splitlines():
+        if "--dport 3306" not in ln or "ACCEPT" not in ln:
+            continue
+        m = re.search(r"-s (\S+)", ln)
+        if not m:
+            return []
+        if not m.group(1).startswith("127."):
+            sumber.append(m.group(1))
+    return sumber
 
 
 def k6_database():
@@ -2047,7 +2076,12 @@ def k6_database():
     else:
         publik = [a for a in alamat if a not in ("127.0.0.1", "::1")]
         if publik:
-            c.fail("7. port 3306 mendengarkan di %s" % ", ".join(sorted(set(publik))))
+            terbatas = firewall_3306_terbatas()
+            if terbatas:
+                c.warn("7. port 3306 mendengarkan di %s, tetapi firewall hanya mengizinkan %s; pastikan akun remote "
+                       "memakai REQUIRE SSL" % (", ".join(sorted(set(publik))), ", ".join(terbatas)))
+            else:
+                c.fail("7. port 3306 mendengarkan di %s" % ", ".join(sorted(set(publik))))
         else:
             c.ok("7. port 3306 hanya di loopback (%s)" % ", ".join(sorted(set(alamat))))
     return c
@@ -2234,7 +2268,8 @@ def _baca_dump(path, maks_mb=800):
                     h["create"] += blk.count(b"CREATE TABLE")
                 h["byte"] += len(blk)
                 ekor = (ekor + blk)[-512:]
-        h["selesai"] = b"Dump completed" in ekor
+        # mysqldump: "-- Dump completed on ..."; pg_dump: "-- PostgreSQL database dump complete"
+        h["selesai"] = b"Dump completed" in ekor or b"database dump complete" in ekor
     except (OSError, EOFError, ValueError, zlib.error) as ex:
         h["gzip_ok"] = False
         h["galat"] = str(ex)[:80]
@@ -2278,8 +2313,22 @@ def _ukuran_terhadap_rata(c, nama, daftar_f):
     return True
 
 
+def folder_backup(jenis):
+    """Lokasi backup: pengaturan alat uji, lalu BACKUP_*_DIR di /etc/web-integrity.env (sama dengan backup-verify.sh)."""
+    kunci = {"web": ("backup_web_dir", "BACKUP_WEB_DIR", "/var/opt/BACKUP/web"),
+             "db": ("backup_db_dir", "BACKUP_DB_DIR", "/var/opt/BACKUP/DB"),
+             "vps": ("backup_vps_dir", "BACKUP_VPS_DIR", "/var/opt/BACKUP/vps")}[jenis]
+    return st(kunci[0]) or env_kv("/etc/web-integrity.env", kunci[1]) or kunci[2]
+
+
+def dilewati_bv(nama):
+    """True bila nama kelompok cocok dengan salah satu pola BV_LEWATI (sama dengan backup-verify.sh)."""
+    import fnmatch
+    return any(fnmatch.fnmatch(nama, p) for p in env_kv("/etc/web-integrity.env", "BV_LEWATI").split())
+
+
 def _tingkat1_web(c, rekap, dalam):
-    d = st("backup_web_dir") or "/var/opt/BACKUP/web"
+    d = folder_backup("web")
     c.info("tingkat 1, web: %s" % d)
     if not os.path.isdir(d):
         c.skip("folder tidak ada; ubah 'backup_web_dir' di menu 8 bila lokasinya lain")
@@ -2291,6 +2340,9 @@ def _tingkat1_web(c, rekap, dalam):
         return
     ok_n = 0
     for nama in sorted(grup):
+        if dilewati_bv(nama):
+            c.info("%s dilewati (BV_LEWATI di /etc/web-integrity.env)" % nama)
+            continue
         mt, ukuran, p = grup[nama][0]
         umur = _umur_dari_mtime(mt)
         lengkap = True
@@ -2310,7 +2362,7 @@ def _tingkat1_web(c, rekap, dalam):
 
 
 def _tingkat1_db(c, rekap):
-    d = st("backup_db_dir") or "/var/opt/BACKUP/DB"
+    d = folder_backup("db")
     c.info("tingkat 1, database: %s" % d)
     if not os.path.isdir(d):
         c.skip("folder tidak ada; ubah 'backup_db_dir' di menu 8 bila lokasinya lain")
@@ -2322,6 +2374,9 @@ def _tingkat1_db(c, rekap):
         return
     ok_n = 0
     for nama in sorted(grup):
+        if dilewati_bv(nama):
+            c.info("%s dilewati (BV_LEWATI di /etc/web-integrity.env)" % nama)
+            continue
         mt, ukuran, p = grup[nama][0]
         umur = _umur_dari_mtime(mt)
         lengkap = True
@@ -2357,7 +2412,7 @@ def _tingkat1_db(c, rekap):
 
 
 def _tingkat1_vps(c, rekap, dalam):
-    d = st("backup_vps_dir") or "/var/opt/BACKUP/vps"
+    d = folder_backup("vps")
     c.info("tingkat 1, zip VPS: %s" % d)
     if not os.path.isdir(d):
         c.skip("folder tidak ada; ubah 'backup_vps_dir' di menu 8 bila lokasinya lain")
@@ -2369,6 +2424,9 @@ def _tingkat1_vps(c, rekap, dalam):
         return
     ok_n = 0
     for nama in sorted(grup):
+        if dilewati_bv(nama):
+            c.info("%s dilewati (BV_LEWATI di /etc/web-integrity.env)" % nama)
+            continue
         mt, ukuran, p = grup[nama][0]
         umur = _umur_dari_mtime(mt)
         lengkap = umur < 30
@@ -2462,7 +2520,7 @@ def k9_backup():
     _tingkat2(c, rekap)
     _tingkat3(c, rekap)
     _log_job(c)
-    d = st("backup_web_dir") or "/var/opt/BACKUP/web"
+    d = folder_backup("web")
     if os.path.isdir(d):
         try:
             du = shutil.disk_usage(d)
