@@ -1,5 +1,6 @@
 #!/bin/bash
 # web-integrity-cek.sh v3 - Modul M1 (deteksi berkas)
+# v3.1 (29 Nov 2026): heuristik webshell (perintah lewat variabel + input luar + tulis/unggah) dan alarm PHP baru di akar situs; ditemukan dari uji S1 putaran 1
 # Pakai (root):
 #   web-integrity-cek.sh                 periksa webroot terhadap baseline (dipanggil timer lewat notify-run.sh)
 #   web-integrity-cek.sh --rebuild       buat baseline baru (HANYA saat situs dipastikan bersih)
@@ -44,7 +45,7 @@ trap 'rm -f "$CURR" "$DIFF" "${CURR}".*' EXIT
 # ---- --accept: terima perubahan sah ke baseline (menggantikan integrity-accept.sh) ----
 if [ "${1:-}" = "--accept" ]; then
   YES=0; [ "${2:-}" = "--yes" ] && YES=1
-  BLOCK_RE='^(\[FAIL\] )?(IOC:|PHP DI FOLDER DATA:|AKUN BARU/(SILUMAN|PALSU)|PLUGIN/MU-PLUGIN BARU:|EKSTENSI GANDA:|PHP DI DALAM GAMBAR:|OJS (ADMIN|UPLOADER|EKSTENSI)|DB OJS|CRONTAB www-data|authorized_keys)'
+  BLOCK_RE='^(\[FAIL\] )?(IOC:|WEBSHELL-HEUR:|PHP BARU DI AKAR:|PHP DI FOLDER DATA:|AKUN BARU/(SILUMAN|PALSU)|PLUGIN/MU-PLUGIN BARU:|EKSTENSI GANDA:|PHP DI DALAM GAMBAR:|OJS (ADMIN|UPLOADER|EKSTENSI)|DB OJS|CRONTAB www-data|authorized_keys)'
   [ "$(id -u)" -eq 0 ] || { echo "Jalankan dengan sudo."; exit 2; }
   [ -f "$HASHDB" ] || { echo "Baseline belum ada, jalankan: $0 --rebuild"; exit 1; }
   echo "== Pemeriksaan perubahan terhadap baseline =="
@@ -118,6 +119,8 @@ IOC='hash_equals[[:space:]]*\([^)]{0,60}\$_GET\[.t.\]|<<S>>|GH_R0_EXEC|SSInjecti
 IOC_MARK='<<S>>|GH_R0_EXEC|SSInjection|wordpress-svc\.internal|gs-netcat|gsocket|slot gacor'
 SIG='0xNix Encrypted Code|SPLIT&ENCRYPTed|yoibre\.com|aHR0cHM6Ly95b2li'
 IOC="$IOC|$SIG"; IOC_MARK="$IOC_MARK|$SIG"
+# v3.1: daftar berkas yang sudah ada di baseline (untuk membedakan berkas BARU dari berkas BERUBAH)
+cut -c67- "$HASHDB" 2>/dev/null | sort -u > "$CURR.known"
 while IFS= read -r f; do
   [ -f "$f" ] || { continue; }
   case "$f" in
@@ -137,6 +140,28 @@ while IFS= read -r f; do
     ln=$(grep -niE -m1 "$re" "$f" 2>/dev/null); ln="${ln%%:*}"
     add "IOC: $f (baris ${ln:-?})"
   fi
+    # v3.1 heuristik webshell: S1 uji 29 Nov 2026 lolos karena perintah dijalankan lewat variabel, bukan langsung dari $_GET/$_POST
+  case "$f" in *.php|*.phtml|*.phar|*.inc|*.pht|*.php[0-9])
+    grep -qxF -- "$f" "$CURR.known" 2>/dev/null && baru=0 || baru=1
+    k1=0; k2=0; k3=0
+    grep -qE '(^|[^>:[:alnum:]_])(shell_exec|passthru|system|exec|popen|proc_open)[[:space:]]*\(' "$f" 2>/dev/null && k1=1
+    grep -qE '\$_(GET|POST|REQUEST|COOKIE|FILES)' "$f" 2>/dev/null && k2=1
+    grep -qE '(^|[^>:[:alnum:]_])(file_put_contents|move_uploaded_file)[[:space:]]*\(' "$f" 2>/dev/null && k3=1
+    sk=$((k1+k2+k3))
+    case "$f" in
+      */wp-content/plugins/*|*/wp-content/themes/*|*/vendor/*|*/lib/pkp/*|*/wp-admin/*|*/wp-includes/*) lindung=1 ;;
+      *) lindung=0 ;;
+    esac
+    if { [ "$lindung" = 0 ] && [ "$k1" = 1 ] && [ "$sk" -ge 2 ]; } || { [ "$sk" -ge 3 ] && [ "$baru" = 1 ]; }; then
+      add "WEBSHELL-HEUR: $f (kelas=$sk dari 3)"
+    fi
+    rel="${f#"$WEBROOT"/}"; re_akar='^([^/]+/)?[^/]+\.(php|phtml|phar|inc|pht|php[0-9])$'; re_wpc='/wp-content/[^/]+\.(php|phtml|phar|inc|pht|php[0-9])$'
+    if [ "$baru" = 1 ] && [ "$(basename "$f")" != index.php ] && [[ "$rel" != wp-admin/* && "$rel" != wp-includes/* ]] \
+       && { [[ "$rel" =~ $re_akar ]] || [[ "$f" =~ $re_wpc ]]; }; then
+      add "PHP BARU DI AKAR: $f"
+    fi
+    ;;
+  esac
   # double-extension / menyamar
   [[ "$f" =~ \.(map|css|json|txt|jpe?g|png|gif|ico|svg|webp|dat|log)\.(php|phtml|phar)$ ]] && add "EKSTENSI GANDA: $f"
 done <<< "$CHANGED"
