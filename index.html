@@ -1,0 +1,2393 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seminar Proposal Skripsi — M Andyk M (ITTS 2026)</title>
+<style>
+/* ==========================================================================
+   PALET CERAH & BERSIH (DOMINAN PUTIH + AKSEN HIJAU-TEAL & NAVY ITTS)
+   ========================================================================== */
+:root {
+  --bg-app: #edf2f5;
+  --bg-panel: #ffffff;
+  --bg-panel-alt: #f6f9fb;
+  --bg-slide: #ffffff;
+  --bg-card: #f8fafc;
+  --bg-tint: #f0f9f8;
+  --border: #dce4ec;
+  --border-strong: #c5d2de;
+
+  --ink: #0f172a;
+  --ink-body: #334155;
+  --muted: #64748b;
+
+  /* Aksen warna logo ITTS — digunakan secukupnya, tidak dominan */
+  --navy: #07315e;
+  --green: #00898b;
+  --green-dark: #006d70;
+  --green-soft: #e6f6f6;
+  --green-border: #b3e2e3;
+  --emerald: #0f766e;
+
+  --amber: #b45309;
+  --amber-soft: #fffbeb;
+  --amber-border: #fde68a;
+
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+
+  --sans: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, "Courier New", monospace;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-app);
+  color: var(--ink);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ==========================================================================
+   TOP BAR (HANYA MUNCUL SAAT BUKAN MODE FULL SCREEN)
+   ========================================================================== */
+.topbar {
+  height: 56px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 18px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  z-index: 20;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.brand-logo {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-logo img, .brand-logo svg,
+.cover-logo-wrap img, .cover-logo-wrap svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.brand-meta { min-width: 0; }
+
+.brand-kicker {
+  font: 700 10.5px/1.1 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--green-dark);
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brand-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--navy);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--ink);
+  font: 600 12.5px/1 var(--sans);
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: border-color .16s, background .16s, color .16s, transform .1s;
+}
+
+.btn:hover {
+  border-color: var(--green);
+  background: var(--green-soft);
+  color: var(--green-dark);
+}
+
+.btn:active { transform: scale(0.98); }
+
+.btn-primary {
+  background: var(--green);
+  border-color: var(--green-dark);
+  color: #ffffff;
+}
+
+.btn-primary:hover {
+  background: var(--green-dark);
+  border-color: var(--green-dark);
+  color: #ffffff;
+}
+
+.btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.kbd-hint {
+  font: 500 11.5px var(--mono);
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.toast {
+  position: fixed;
+  top: 66px;
+  right: 18px;
+  z-index: 9999;
+  background: var(--navy);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 9px 14px;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(7, 49, 94, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px);
+  transition: opacity 0.2s, transform 0.2s;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ==========================================================================
+   WORKSPACE: SIDEBAR CARD PRESENTASI (KIRI) + STAGE SLIDE (KANAN)
+   ========================================================================== */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* SIDEBAR KIRI */
+.sidebar {
+  width: 274px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  transition: width 0.24s cubic-bezier(0.4, 0, 0.2, 1);
+  overflow: hidden;
+  z-index: 15;
+}
+
+.sidebar.collapsed { width: 62px; }
+
+.sidebar-head {
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+}
+
+.sidebar.collapsed .sidebar-head {
+  padding: 0;
+  justify-content: center;
+}
+
+.sidebar-label {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.sidebar.collapsed .sidebar-label { display: none; }
+
+.sidebar-toggle {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 7px;
+}
+
+.sidebar-toggle svg { transition: transform 0.24s ease; }
+.sidebar.collapsed .sidebar-toggle svg { transform: rotate(180deg); }
+
+.slide-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.slide-list::-webkit-scrollbar { width: 6px; }
+.slide-list::-webkit-scrollbar-track { background: transparent; }
+.slide-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+.slide-list::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+
+/* CARD SLIDE DI SIDEBAR */
+.slide-card {
+  width: 100%;
+  text-align: left;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  border-radius: 9px;
+  padding: 9px 11px;
+  cursor: pointer;
+  color: var(--ink);
+  transition: all 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--sans);
+}
+
+.slide-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-panel-alt);
+}
+
+.slide-card.active {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  border-left-color: var(--green);
+  box-shadow: 0 2px 8px rgba(0, 137, 139, 0.1);
+}
+
+.sc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sc-num {
+  font: 700 11px/1 var(--mono);
+  color: var(--green-dark);
+  background: var(--green-soft);
+  padding: 3px 6px;
+  border-radius: 5px;
+}
+
+.slide-card.active .sc-num {
+  background: var(--green);
+  color: #ffffff;
+}
+
+.sc-tag {
+  font: 600 10px/1 var(--mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sc-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sc-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* MODE SHRINK SIDEBAR */
+.sidebar.collapsed .slide-list {
+  padding: 8px 6px;
+  gap: 6px;
+  align-items: center;
+}
+
+.sidebar.collapsed .slide-card {
+  width: 44px;
+  height: 36px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border-left-width: 1px;
+  border-radius: 8px;
+}
+
+.sidebar.collapsed .slide-card.active {
+  background: var(--green);
+  border-color: var(--green-dark);
+}
+
+.sidebar.collapsed .sc-top { justify-content: center; }
+
+.sidebar.collapsed .sc-num {
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+}
+
+.sidebar.collapsed .slide-card.active .sc-num { color: #ffffff; }
+
+.sidebar.collapsed .sc-tag,
+.sidebar.collapsed .sc-title,
+.sidebar.collapsed .sc-sub { display: none; }
+
+/* ==========================================================================
+   KOLOM KANAN: PANGGUNG SLIDE + CONTROL BAR BAWAH
+   ========================================================================== */
+.main-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-app);
+  position: relative;
+}
+
+.stage-area {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 20px;
+  overflow: hidden;
+  position: relative;
+}
+
+/* KANVAS SLIDE 1280 x 720 (PUTIH BERSIH, SKALA PROPORSIONAL OTOMATIS) */
+.canvas-shell {
+  position: relative;
+  width: 1280px;
+  height: 720px;
+  flex-shrink: 0;
+  transform-origin: center center;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-slide);
+  box-shadow: 0 14px 38px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.05);
+}
+
+/* Garis aksen tipis di sisi atas slide (sentuhan hijau tidak dominan) */
+.canvas-shell::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  background: linear-gradient(90deg, var(--navy) 0%, var(--green) 55%, #2bb5b8 100%);
+  z-index: 12;
+}
+
+/* CONTROL BAR BAWAH */
+.bottombar {
+  height: 54px;
+  flex-shrink: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nav-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.slide-counter {
+  font: 700 13px var(--mono);
+  color: var(--navy);
+  min-width: 66px;
+  text-align: center;
+}
+
+.timer-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 4px 6px 4px 12px;
+}
+
+.timer-clock {
+  font: 700 17px/1 var(--mono);
+  color: var(--navy);
+  min-width: 60px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.timer-box.warn .timer-clock { color: var(--amber); }
+.timer-box.over .timer-clock { color: var(--danger); }
+
+.icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* ==========================================================================
+   TRUE FULL SCREEN MODE — 100% BERSIH TANPA SIDEBAR, HEADER, & MARGIN
+   ========================================================================== */
+body.fs .topbar,
+body.fs .sidebar,
+body.fs .bottombar {
+  display: none !important;
+}
+
+body.fs .workspace,
+body.fs .main-col {
+  width: 100vw;
+  height: 100vh;
+  background: #ffffff;
+}
+
+body.fs .stage-area {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  width: 100vw;
+  height: 100vh;
+  background: #f1f5f9;
+}
+
+body.fs .canvas-shell {
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+
+/* HUD MINIMALIS MELAYANG KHUSUS SAAT FULL SCREEN */
+.fs-hud {
+  display: none;
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  z-index: 9999;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 5px 8px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+  opacity: 0.18;
+  transition: opacity 0.2s ease;
+}
+
+body.fs .fs-hud { display: flex; }
+.fs-hud:hover, .fs-hud:focus-within { opacity: 1; }
+
+.fs-hud-count {
+  font: 700 12px var(--mono);
+  color: var(--navy);
+  padding: 0 4px;
+}
+
+.fs-hud-clock {
+  font: 700 13px var(--mono);
+  color: var(--green-dark);
+  padding: 0 7px;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.fs-hud-clock.warn { color: var(--amber); }
+.fs-hud-clock.over { color: var(--danger); }
+
+/* ==========================================================================
+   GAYA KONTEN SLIDE (KANVAS LOGIS 1280 x 720 — PUTIH, JELAS, ANTI-OVERFLOW)
+   ========================================================================== */
+.slide {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  padding: 46px 56px 54px 56px;
+  z-index: 2;
+  background: #ffffff;
+}
+
+.slide.on {
+  display: flex;
+  animation: slideIn 0.24s ease-out;
+}
+
+@keyframes slideIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+.progress-line {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 4px;
+  background: var(--green);
+  transition: width 0.25s ease;
+  z-index: 12;
+}
+
+/* HEADER & FOOTER DI DALAM SLIDE */
+.kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 12.5px/1 var(--mono);
+  color: var(--green-dark);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.kicker::before {
+  content: "";
+  width: 18px;
+  height: 3px;
+  background: var(--green);
+  border-radius: 2px;
+}
+
+.slide h2 {
+  font-size: 33px;
+  line-height: 1.16;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0 0 6px 0;
+  color: var(--navy);
+}
+
+.slide .lead {
+  font-size: 16.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  margin: 0 0 20px 0;
+  max-width: 96%;
+}
+
+.slide-foot {
+  position: absolute;
+  left: 56px;
+  right: 56px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 600 11.5px var(--mono);
+  color: var(--muted);
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+/* TIPOGRAFI & KOMPONEN UMUM SLIDE */
+.slide p {
+  font-size: 15.5px;
+  line-height: 1.52;
+  margin: 0 0 10px 0;
+  color: var(--ink-body);
+}
+
+.slide ul, .slide ol {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+
+.slide li {
+  font-size: 15.2px;
+  line-height: 1.5;
+  margin: 6px 0;
+  color: var(--ink-body);
+}
+
+.slide b, .slide strong { color: var(--ink); }
+
+.slide code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  background: #eef3f7;
+  color: var(--navy);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.hl-green { color: var(--green-dark); }
+.hl-navy { color: var(--navy); }
+.hl-amber { color: var(--amber); }
+.hl-danger { color: var(--danger); }
+
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.grid-2-wide { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 22px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+.flex-1 { flex: 1; min-height: 0; }
+
+/* KARTU PUTIH/ABU LEMBUT DENGAN AKSEN TIPIS */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.card-white { background: #ffffff; }
+.card-green-tint { background: var(--bg-tint); border-color: var(--green-border); }
+
+.card-accent-green { border-top: 3px solid var(--green); }
+.card-accent-navy { border-top: 3px solid var(--navy); }
+.card-accent-amber { border-top: 3px solid #d97706; }
+.card-accent-danger { border-top: 3px solid #dc2626; }
+
+.card h4 {
+  margin: 0 0 9px 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--navy);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-accent-green h4 { color: var(--green-dark); }
+.card-accent-amber h4 { color: var(--amber); }
+.card-accent-danger h4 { color: var(--danger); }
+
+.pill {
+  display: inline-block;
+  font: 600 12px var(--mono);
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--green-border);
+  background: var(--green-soft);
+  color: var(--green-dark);
+  margin: 2px 5px 2px 0;
+}
+
+.pill-navy {
+  color: var(--navy);
+  border-color: #cbd5e1;
+  background: #f1f5f9;
+}
+
+.pill-danger {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.pill-amber {
+  color: var(--amber);
+  border-color: var(--amber-border);
+  background: var(--amber-soft);
+}
+
+.callout {
+  background: var(--bg-tint);
+  border: 1px solid var(--green-border);
+  border-left: 4px solid var(--green);
+  border-radius: 10px;
+  padding: 13px 18px;
+  font-size: 15.5px;
+  line-height: 1.48;
+  color: var(--ink);
+}
+
+.callout-neutral {
+  background: #f8fafc;
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--navy);
+}
+
+/* STATISTIC BOXES */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.stat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px 20px;
+}
+
+.stat-card.green-hl {
+  background: var(--bg-tint);
+  border-color: var(--green-border);
+}
+
+.stat-num {
+  font-size: 38px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--navy);
+}
+
+.stat-label {
+  font-size: 13.5px;
+  color: var(--ink-body);
+  margin-top: 6px;
+  line-height: 1.38;
+}
+
+/* TABEL BERSIH */
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.tbl th, .tbl td {
+  border: 1px solid var(--border);
+  padding: 8px 11px;
+  text-align: left;
+  vertical-align: top;
+  line-height: 1.4;
+}
+
+.tbl th {
+  background: #f1f5f9;
+  color: var(--navy);
+  font-weight: 700;
+  font-size: 12.8px;
+}
+
+.tbl td {
+  color: var(--ink-body);
+  background: #ffffff;
+}
+
+.tbl tr.row-highlight td {
+  background: var(--green-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* TERMINAL / POTONGAN KODE (CERAH & MUDAH DIBACA DI PROYEKTOR) */
+.term {
+  background: #f4f7fa;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--navy);
+  border-radius: 9px;
+  padding: 12px 15px;
+  font: 13px/1.55 var(--mono);
+  color: #1e293b;
+  white-space: pre;
+  overflow: hidden;
+}
+
+.term .p { color: var(--green-dark); font-weight: 700; }
+.term .g { color: #047857; font-weight: 700; }
+.term .r { color: #b91c1c; font-weight: 700; }
+.term .y { color: #b45309; font-weight: 700; }
+.term .d { color: #64748b; }
+
+/* LAYERS STACK */
+.layer-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.layer-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--green);
+  border-radius: 10px;
+  padding: 11px 16px;
+}
+
+.layer-row.navy { border-left-color: var(--navy); }
+
+.layer-badge {
+  font: 800 14px/1 var(--mono);
+  color: #ffffff;
+  background: var(--green);
+  border-radius: 7px;
+  padding: 7px 10px;
+  min-width: 44px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.layer-row.navy .layer-badge { background: var(--navy); }
+
+.layer-body {
+  font-size: 14.8px;
+  line-height: 1.42;
+  color: var(--ink-body);
+}
+
+/* FLOW STEPS */
+.flow-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.flow-box {
+  flex: 1;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 13px 11px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.flow-box.hi {
+  border-color: var(--green-border);
+  background: var(--green-soft);
+}
+
+.flow-step {
+  font: 700 11px var(--mono);
+  color: var(--green-dark);
+  letter-spacing: 0.05em;
+  margin-bottom: 5px;
+}
+
+.flow-title {
+  font-size: 14.2px;
+  font-weight: 700;
+  color: var(--navy);
+  margin-bottom: 4px;
+}
+
+.flow-desc {
+  font-size: 12.2px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.flow-arrow {
+  display: flex;
+  align-items: center;
+  color: var(--green);
+  font-weight: 800;
+  font-size: 19px;
+  flex-shrink: 0;
+}
+
+/* SLIDE COVER KHUSUS (SLIDE 1) */
+.cover-slide {
+  padding: 40px 56px 38px 56px;
+  justify-content: space-between;
+  background: linear-gradient(180deg, #ffffff 0%, #f9fbfc 100%);
+}
+
+.cover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1.5px solid var(--border);
+  padding-bottom: 18px;
+}
+
+.cover-inst {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.cover-logo-wrap {
+  width: 88px;
+  height: 88px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cover-inst-text .inst-name {
+  font-size: 19px;
+  font-weight: 800;
+  color: var(--navy);
+  letter-spacing: 0.015em;
+}
+
+.cover-inst-text .inst-sub {
+  font-size: 14.5px;
+  color: var(--green-dark);
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.cover-badge {
+  font: 700 12px var(--mono);
+  color: var(--green-dark);
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  padding: 8px 16px;
+  border-radius: 999px;
+  letter-spacing: 0.07em;
+}
+
+.cover-center { margin: 12px 0; }
+
+.cover-title {
+  font-size: 37px;
+  line-height: 1.18;
+  font-weight: 800;
+  color: var(--navy);
+  letter-spacing: -0.02em;
+  margin: 0 0 12px 0;
+}
+
+.cover-en {
+  font-size: 16px;
+  line-height: 1.42;
+  color: var(--muted);
+  font-style: italic;
+  margin: 0;
+  max-width: 92%;
+}
+
+.cover-meta-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 1.15fr 0.9fr;
+  gap: 16px;
+  background: #ffffff;
+  border: 1px solid var(--border-strong);
+  border-left: 5px solid var(--green);
+  border-radius: 12px;
+  padding: 18px 22px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+}
+
+.meta-item .meta-lbl {
+  font: 700 11px var(--mono);
+  color: var(--green-dark);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  margin-bottom: 5px;
+}
+
+.meta-item .meta-val {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--navy);
+  line-height: 1.3;
+}
+
+.meta-item .meta-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* SLIDE PENUTUP KHUSUS (SLIDE 17) */
+.closing-slide {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 44px 70px;
+}
+
+/* OUTLINE ITEM */
+.outline-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 13px 16px;
+}
+
+.outline-num {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  color: var(--green-dark);
+  font: 800 15px/32px var(--mono);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.outline-text h4 {
+  margin: 0 0 3px 0;
+  font-size: 15.5px;
+  color: var(--navy);
+}
+
+.outline-text p {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* TIMELINE HORIZONTAL */
+.timeline-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1.15fr auto 1fr;
+  align-items: stretch;
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .kbd-hint { display: none; }
+  .sidebar { width: 224px; }
+}
+</style>
+</head>
+<body>
+
+<div class="toast" id="toast"></div>
+
+<!-- ======================================================================
+     TOP BAR (TERSEMBUNYI OTOMATIS SAAT FULL SCREEN)
+     ====================================================================== -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-logo" data-logo="itts"></div>
+    <div class="brand-meta">
+      <div class="brand-kicker">Seminar Proposal Skripsi · ITTS 2026 · Muhammad Andyk Maulana (1002240004)</div>
+      <div class="brand-title">Mengamankan Website Kampus dengan Sumber Daya Terbatas di STAI-ALI Surabaya (DSR)</div>
+    </div>
+  </div>
+  <div class="topbar-actions">
+    <span class="kbd-hint">←/→ Slide · S: Panel · T: Timer · F: Layar Penuh</span>
+    <button class="btn btn-primary" id="btnFullTop" type="button" title="Masuk Mode Layar Penuh (F)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+      <span>Layar Penuh</span>
+    </button>
+  </div>
+</header>
+
+<!-- ======================================================================
+     WORKSPACE: SIDEBAR CARD KIRI (EXPAND/SHRINK) + PANGGUNG KANAN
+     ====================================================================== -->
+<div class="workspace">
+
+  <!-- PANEL KIRI: CARD PRESENTASI (HANYA TAMPIL SAAT TIDAK FULL SCREEN) -->
+  <aside class="sidebar" id="sidebar" aria-label="Daftar Slide Presentasi">
+    <div class="sidebar-head">
+      <span class="sidebar-label" id="sidebarLabel">Daftar Slide (17)</span>
+      <button class="btn sidebar-toggle" id="btnSidebar" type="button" title="Ciutkan / Lebarkan Daftar Slide (S)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+    </div>
+    <div class="slide-list" id="slideList"></div>
+  </aside>
+
+  <!-- KOLOM UTAMA KANAN -->
+  <div class="main-col">
+    <main class="stage-area" id="stageArea">
+      <div class="canvas-shell" id="canvasShell">
+
+        <!-- ============================================================
+             SLIDE 01: SAMPUL / COVER (SESUAI PDF + LOGO ITTS ASLI)
+             ============================================================ -->
+        <section class="slide cover-slide"
+          data-tag="Sampul"
+          data-short="Judul & Identitas Proposal"
+          data-sub="Muhammad Andyk Maulana · ITTS 2026">
+          <div class="cover-top">
+            <div class="cover-inst">
+              <div class="cover-logo-wrap" data-logo="itts"></div>
+              <div class="cover-inst-text">
+                <div class="inst-name">INSTITUT TEKNOLOGI TANGERANG SELATAN (ITTS)</div>
+                <div class="inst-sub">Program Studi Teknologi Informasi · Fakultas Ilmu Komputer</div>
+              </div>
+            </div>
+            <div class="cover-badge">SEMINAR PROPOSAL SKRIPSI · 2026</div>
+          </div>
+
+          <div class="cover-center">
+            <h1 class="cover-title">
+              Mengamankan Website Kampus dengan Sumber Daya Terbatas di STAI-ALI Surabaya: <span class="hl-green">Pendekatan Design Science Research</span> untuk Pertahanan Berlapis dan Backup
+            </h1>
+            <p class="cover-en">
+              (Securing Campus Websites with Limited Resources at STAI-ALI Surabaya: A Design Science Research Approach to Layered Defense and Backup)
+            </p>
+          </div>
+
+          <div class="cover-meta-grid">
+            <div class="meta-item">
+              <div class="meta-lbl">Mahasiswa TI</div>
+              <div class="meta-val">Muhammad Andyk Maulana</div>
+              <div class="meta-sub">NIM: 1002240004</div>
+            </div>
+            <div class="meta-item">
+              <div class="meta-lbl">Dosen Pembimbing</div>
+              <div class="meta-val">Tubagus Toifur, S.Kom., M.Kom.</div>
+              <div class="meta-sub">Fakultas Ilmu Komputer · ITTS</div>
+            </div>
+            <div class="meta-item">
+              <div class="meta-lbl">Lokasi Penelitian</div>
+              <div class="meta-val">STAI-ALI bin Abi Thalib Surabaya</div>
+              <div class="meta-sub">WordPress · OJS 3.5 · SLiMS Senayan</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 02: OUTLINE PEMBAHASAN (BAHASA NATURAL AKADEMIK)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Outline"
+          data-short="Outline Pembahasan"
+          data-sub="Susunan materi seminar proposal">
+          <div class="kicker">Outline</div>
+          <h2>Outline Pembahasan</h2>
+          <p class="lead">Berikut susunan materi proposal penelitian yang akan saya sampaikan.</p>
+
+          <div class="grid-2" style="gap: 13px; margin-bottom: 14px;">
+            <div class="outline-item">
+              <div class="outline-num">01</div>
+              <div class="outline-text">
+                <h4>Latar Belakang &amp; Insiden Lapangan</h4>
+                <p>Kasus penyisipan konten judi online pada domain kampus dan kejadian nyata di STAI-ALI Surabaya.</p>
+              </div>
+            </div>
+            <div class="outline-item">
+              <div class="outline-num">02</div>
+              <div class="outline-text">
+                <h4>Rumusan Masalah, Batasan &amp; Tujuan</h4>
+                <p>Empat pertanyaan penelitian, ruang lingkup yang dibatasi, dan posisi terhadap penelitian terdahulu.</p>
+              </div>
+            </div>
+            <div class="outline-item">
+              <div class="outline-num">03</div>
+              <div class="outline-text">
+                <h4>Metodologi &amp; Model Ancaman</h4>
+                <p>Tahapan Design Science Research (DSR), kebutuhan desain R1–R8, dan pemetaan 6 tahap serangan.</p>
+              </div>
+            </div>
+            <div class="outline-item">
+              <div class="outline-num">04</div>
+              <div class="outline-text">
+                <h4>Rancangan Pertahanan &amp; Backup</h4>
+                <p>Lapisan pencegahan L1–L5, modul deteksi per host M1–M4, serta modul keputusan M5 (human in the loop).</p>
+              </div>
+            </div>
+            <div class="outline-item">
+              <div class="outline-num">05</div>
+              <div class="outline-text">
+                <h4>Situs Salinan &amp; Paket Lab Reproduksi</h4>
+                <p>Lingkungan pengujian terisolasi agar tidak mengganggu produksi dan paket instalasi ulang untuk kampus lain.</p>
+              </div>
+            </div>
+            <div class="outline-item">
+              <div class="outline-num">06</div>
+              <div class="outline-text">
+                <h4>Rencana Pengujian, Statistik &amp; Jadwal</h4>
+                <p>Uji K1–K11, sembilan skenario uji, restore drill R1, perbandingan baseline vs evaluasi, dan rencana Bab IV.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="callout">
+            <b>Posisi penelitian saat ini:</b> Rancangan sistem, modul deteksi, dan situs salinan sudah dibangun dan berjalan. Tahap berikutnya untuk Bab IV adalah pengumpulan data periode baseline–evaluasi, eksekusi seluruh skenario pengujian, serta uji pemasangan ulang paket lab.
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>02 / 17 · Outline Pembahasan</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 03: LATAR BELAKANG NASIONAL
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Latar Belakang"
+          data-short="Penyisipan Judol pada Situs Kampus"
+          data-sub="Data PPATK, Komdigi, Kominfo & alasan domain ac.id">
+          <div class="kicker">Latar Belakang (1/2)</div>
+          <h2>Penyisipan Konten Judi Online pada Website Kampus</h2>
+          <p class="lead">Pemblokiran situs judi online secara masif mendorong pelaku memanfaatkan domain pemerintah dan perguruan tinggi sebagai tempat sisipan.</p>
+
+          <div class="stat-grid">
+            <div class="stat-card">
+              <div class="stat-num">Rp359 T</div>
+              <div class="stat-label">Perputaran transaksi judol 2024 (<b>Rp155 T</b> pada 2025) — <i>PPATK</i></div>
+            </div>
+            <div class="stat-card green-hl">
+              <div class="stat-num hl-green">2,45 Juta</div>
+              <div class="stat-label">Situs dan konten judol diblokir sejak Oktober 2024 — <i>Komdigi</i></div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-num hl-danger">222 <span style="font-size:20px;font-weight:700;">ac.id</span></div>
+              <div class="stat-label">Dari total <b>683 situs</b> disusupi (461 <code>go.id</code> &amp; 222 <code>ac.id</code>) — <i>Kominfo</i></div>
+            </div>
+          </div>
+
+          <div class="grid-2 flex-1">
+            <div class="card card-accent-green">
+              <h4>Mengapa Domain <code>.ac.id</code> Sering Menjadi Sasaran?</h4>
+              <p>Mesin pencari cenderung menilai domain akademik lebih kredibel, sehingga halaman judi yang disisipkan di sana lebih mudah terindeks di Google. Itulah sebabnya pelaku memakainya sebagai jalur cadangan ketika situs utama mereka diblokir.</p>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>Karakteristik Serangan Berbeda dari Defacement Lama</h4>
+              <p>Berbeda dari defacement lama, pelaku biasanya tidak mengubah tampilan halaman utama. Konten judi justru disembunyikan di folder berizin tulis seperti <code>/uploads/</code> atau <code>/files/</code>, sehingga luput dari perhatian pengelola maupun pengunjung.</p>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>03 / 17 · Latar Belakang</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 04: BUKTI INSIDEN DI STAI-ALI SURABAYA
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Studi Kasus"
+          data-short="Insiden Nyata di STAI-ALI Surabaya"
+          data-sub="Surel Kominfo, Trust+, GSC & temuan di server">
+          <div class="kicker">Latar Belakang (2/2) · Studi Kasus</div>
+          <h2>Insiden Penyisipan yang Terjadi di STAI-ALI Surabaya</h2>
+          <p class="lead">Tiga layanan utama kampus (WordPress, OJS Jurnal, dan SLiMS Perpustakaan) pernah mengalami beberapa bentuk penyusupan berikut.</p>
+
+          <div class="grid-2-wide flex-1">
+            <div class="card card-accent-danger">
+              <h4>Catatan Insiden di Server Produksi</h4>
+              <ul>
+                <li><b>8 Desember 2023 (Surel Kominfo):</b> Ditemukan laman <span class="pill pill-danger">jurnal.stai-ali.ac.id/products/?tunnel=Trisula88</span>. IP Cloudflare <b>104.21.95.59</b> masuk daftar <b>Trust+</b> sehingga akses layanan akademik ikut terdampak sampai pembersihan dan normalisasi selesai.</li>
+                <li><b>2024–2025 (Persistence):</b> Ditemukan proses <code>gs-dbus</code> (<i>gsocket</i>) yang menyamar menyerupai proses sistem.</li>
+                <li><b>19 Juli 2026:</b> Ditemukan webshell berkedok plugin keamanan, akun admin palsu <code>wpsvc_*</code>, dan kata sandi admin sah diubah.</li>
+                <li><b>Agustus–November 2026:</b> 53 akun mencurigakan mendaftar di OJS (19 dinonaktifkan) serta 68 percobaan tebak berkas <code>.zip</code> dari satu IPv6 dalam semalam.</li>
+              </ul>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="card card-accent-amber">
+                <h4>Data Google Search Console (Jul 2025 – Okt 2026)</h4>
+                <div style="display:flex; gap:18px; align-items:baseline; margin: 6px 0 8px;">
+                  <div><span style="font-size:32px;font-weight:800;color:var(--navy);">1.995</span><br><span style="font-size:12px;color:var(--muted);">klik kueri "mahyong" (peringkat #2)</span></div>
+                  <div style="border-left:1px solid var(--border); padding-left:16px;"><span style="font-size:32px;font-weight:800;color:var(--amber);">1.305</span><br><span style="font-size:12px;color:var(--muted);">klik halaman /wp-content/uploads/</span></div>
+                </div>
+                <p style="font-size:13.5px; margin:0;">Dari <b>30,6 ribu klik</b> domain kampus, sekitar 6,5% berasal dari kueri judol yang tidak pernah diterbitkan kampus.</p>
+              </div>
+              <div class="term"><span class="d"># Potongan skrip dropper PHP yang ditemukan di server</span>
+<span class="y">if</span> (isset($_GET[<span class="g">'mrz'</span>])) {
+  file_put_contents(<span class="r">'mrz.php'</span>, base64_decode($c));
+}
+<span class="d"># Menghapus halaman judol saja belum menyelesaikan akar</span>
+<span class="d"># masalah karena pelaku menanam pintu belakang (backdoor).</span></div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>04 / 17 · Studi Kasus STAI-ALI</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 05: KONDISI OPERASIONAL (SANTUN & KONSTRUKTIF)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Kondisi & Masalah"
+          data-short="Kondisi Pengelolaan & Celah Lama"
+          data-sub="Karakteristik kampus tahap pengembangan & pilihan solusi">
+          <div class="kicker">Identifikasi Masalah</div>
+          <h2>Karakteristik Pengelolaan Website di Kampus Tahap Pengembangan</h2>
+          <p class="lead">Kapasitas server kampus sudah memadai (VPS KVM 8 vCPU, RAM 32 GB, NVMe 400 GB); rancangan keamanan perlu disesuaikan dengan pola operasional kampus yang ramping.</p>
+
+          <div class="grid-3 flex-1" style="margin-bottom: 14px;">
+            <div class="card card-accent-green">
+              <h4>1. Pola Operasional Kampus</h4>
+              <ul>
+                <li>Sebagai kampus yang masih berkembang, STAI-ALI mengandalkan aplikasi <i>open-source</i> (WordPress, OJS, SLiMS) yang dijalankan bersama dalam satu VPS.</li>
+                <li>Pengelolaan hariannya dipegang satu admin, memakai perangkat yang semuanya gratis.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-amber">
+              <h4>2. Keterbatasan Pola Penanganan Lama</h4>
+              <ul>
+                <li>Backup harian selama ini belum pernah dicek isinya — jadi kalau salinannya gagal (pernah ditemukan dump kosong <b>20 byte</b>) atau justru sudah kena webshell, baru ketahuan saat dipakai <i>restore</i>.</li>
+                <li>Perubahan berkas atau akun admin juga belum ada yang memantau otomatis, sehingga insiden sering kali baru diketahui dari laporan pihak luar, bukan dari sistem sendiri.</li>
+              </ul>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>3. Pertimbangan Pemilihan Solusi</h4>
+              <ul>
+                <li><b>WAF saja:</b> hanya menyaring dari depan, tidak memantau perubahan berkas/akun di dalam server.</li>
+                <li><b>SIEM penuh (mis. Wazuh):</b> membutuhkan ±8 GB RAM dan perawatan rutin tinggi di VPS <i>all-in-one</i>.</li>
+                <li><b>AI otonom:</b> berisiko salah blokir layanan dan rentan <i>prompt injection</i> (OWASP LLM01).</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="callout">
+            Karena itu, penelitian ini difokuskan pada sistem pertahanan berlapis dan backup terverifikasi yang <b>ringan</b> dan <b>gratis</b> — cukup dirawat <b>satu admin</b>, namun tetap menempatkan <b>manusia sebagai pengambil keputusan</b> untuk tindakan yang berisiko.
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>05 / 17 · Identifikasi Masalah</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 06: RUMUSAN MASALAH, BATASAN & TUJUAN (4 RM SESUAI PDF)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="RM & Batasan"
+          data-short="Rumusan Masalah & Batasan"
+          data-sub="4 RM, tujuan penelitian & ruang lingkup">
+          <div class="kicker">Rumusan Masalah &amp; Batasan</div>
+          <h2>Rumusan Masalah, Tujuan, dan Ruang Lingkup</h2>
+          <p class="lead">Penelitian diarahkan untuk menjawab empat pertanyaan utama dengan ruang lingkup yang jelas dan terukur.</p>
+
+          <div class="grid-4" style="margin-bottom: 16px;">
+            <div class="card card-accent-green">
+              <h4>RM1 · Pola</h4>
+              <p style="margin:0;font-size:14px;">Bagaimana pola dan vektor serangan judol di STAI-ALI, serta di tahap mana alur serangan dapat diputus?</p>
+            </div>
+            <div class="card card-accent-green">
+              <h4>RM2 · Rancangan</h4>
+              <p style="margin:0;font-size:14px;">Bagaimana rancangan pertahanan berlapis dengan keputusan <i>human in the loop</i> yang sesuai untuk sumber daya terbatas?</p>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>RM3 · Reproduksi</h4>
+              <p style="margin:0;font-size:14px;">Bagaimana implementasinya pada server STAI-ALI, dan apakah dapat dipasang ulang pada server berbeda?</p>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>RM4 · Evaluasi</h4>
+              <p style="margin:0;font-size:14px;">Bagaimana perubahan serangan lolos pasca penerapan, waktu deteksi pada skenario uji, serta capaian RPO dan RTO?</p>
+            </div>
+          </div>
+
+          <div class="grid-2 flex-1">
+            <div class="card card-green-tint">
+              <h4>Tujuan Penelitian</h4>
+              <p style="margin:0;">Menghasilkan rancangan pertahanan berlapis dan backup terverifikasi yang berjalan di server STAI-ALI Surabaya, mengevaluasi efektivitasnya secara kuantitatif, serta mengemasnya menjadi paket <b>lab reproduksi tanpa biaya lisensi</b> bagi perguruan tinggi lain.</p>
+            </div>
+            <div class="card">
+              <h4>Batasan Masalah</h4>
+              <ul style="margin:0;">
+                <li><b>Objek:</b> WordPress, OJS 3.5, dan SLiMS pada 1 VPS Ubuntu (Nginx, PHP-FPM, MariaDB).</li>
+                <li><b>Kerangka NIST CSF 2.0:</b> Fokus pada <i>Protect, Detect, Respond,</i> dan <i>Recover</i>.</li>
+                <li><b>Target Pemulihan Tingkat 1:</b> RPO maks. 24 jam dan RTO maks. 4 jam.</li>
+                <li><b>Asisten AI:</b> Fitur pendukung <i>read-only</i> (tidak ikut dievaluasi).</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>06 / 17 · RM &amp; Batasan</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 07: POSISI PENELITIAN (TABEL 2.2 PDF)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Tinjauan Pustaka"
+          data-short="Perbandingan Penelitian Sebelumnya"
+          data-sub="Posisi penelitian terhadap 8 rujukan (Tabel 2.2)">
+          <div class="kicker">Tinjauan Pustaka</div>
+          <h2>Perbandingan dengan Penelitian Sebelumnya</h2>
+          <p class="lead">Ringkasan perbandingan penelitian ini terhadap studi dan panduan penanganan defacement judol terdahulu (Tabel 2.2).</p>
+
+          <table class="tbl" style="margin-bottom: 14px;">
+            <thead>
+              <tr>
+                <th style="width:23%;">Rujukan</th>
+                <th style="width:24%;">Pendekatan</th>
+                <th style="text-align:center;">Pencegahan</th>
+                <th style="text-align:center;">Deteksi Per Host</th>
+                <th style="text-align:center;">Human in the Loop</th>
+                <th style="text-align:center;">Verifikasi Backup</th>
+                <th style="text-align:center;">Evaluasi Kuantitatif</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Davanzo (2011), Hoang (2019), Sampe (2026)</td>
+                <td>Profil / ML isi halaman dari luar</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Ya</td>
+              </tr>
+              <tr>
+                <td>Raharja (2024) &amp; Alim dkk. (2024)</td>
+                <td>OSINT Google Dork / WAF Cloudflare</td>
+                <td style="text-align:center;">Sebagian</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Deskriptif</td>
+              </tr>
+              <tr>
+                <td>Purbo dkk. (2023) &amp; BSSN (2023)</td>
+                <td>Panduan PDCA, SIEM/HIDS, Mitigasi Manual</td>
+                <td style="text-align:center;">Rekomendasi</td>
+                <td style="text-align:center;">Manual / SIEM</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Checksum saja</td>
+                <td style="text-align:center;">Tidak</td>
+              </tr>
+              <tr>
+                <td>Arman dkk. (2026)</td>
+                <td>SIEM Wazuh pada aplikasi latih DVWA</td>
+                <td style="text-align:center;">Ya</td>
+                <td style="text-align:center;">Ya (Agen)</td>
+                <td style="text-align:center;">Tidak (Otomatis)</td>
+                <td style="text-align:center;">Tidak</td>
+                <td style="text-align:center;">Ya (Skenario)</td>
+              </tr>
+              <tr class="row-highlight">
+                <td>Penelitian Ini (2026)</td>
+                <td>Lapisan L1–L5, Modul Per Host, Keputusan T0–T3</td>
+                <td style="text-align:center;" class="hl-green">Ya</td>
+                <td style="text-align:center;" class="hl-green">Ya (Ringan)</td>
+                <td style="text-align:center;" class="hl-green">Ya (T0–T3)</td>
+                <td style="text-align:center;" class="hl-green">Isi &amp; Uji Pulih</td>
+                <td style="text-align:center;" class="hl-green">Statistik + Uji</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="callout callout-neutral" style="font-size:14.5px;">
+            Penelitian ini mengisi dua celah yang belum ditangani bersamaan: menggabungkan deteksi internal ringan (tanpa SIEM berat) dengan persetujuan manusia untuk tindakan berisiko, serta memverifikasi isi dan menguji pemulihan backup sebelum dikirim ke penyimpanan luar atau dipakai <i>restore</i>.
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>07 / 17 · Tinjauan Pustaka</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 08: METODOLOGI DESIGN SCIENCE RESEARCH (DSR)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Metodologi"
+          data-short="Metodologi DSR & Kebutuhan R1–R8"
+          data-sub="6 tahapan Peffers dkk. (2007) & target desain">
+          <div class="kicker">Metodologi Penelitian</div>
+          <h2>Design Science Research (Peffers dkk., 2007)</h2>
+          <p class="lead">Dipilih karena luaran utama penelitian berupa artefak sistem keamanan yang dibangun untuk masalah nyata lalu dievaluasi.</p>
+
+          <div class="flow-row" style="margin: 6px 0 18px 0;">
+            <div class="flow-box">
+              <div class="flow-step">TAHAP 1</div>
+              <div class="flow-title">Identifikasi</div>
+              <div class="flow-desc">Insiden, log Nginx, GSC → Model Ancaman</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-box">
+              <div class="flow-step">TAHAP 2</div>
+              <div class="flow-title">Tujuan Solusi</div>
+              <div class="flow-desc">Menetapkan 8 kebutuhan desain (R1–R8)</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-box hi">
+              <div class="flow-step">TAHAP 3</div>
+              <div class="flow-title">Desain &amp; Bangun</div>
+              <div class="flow-desc">Lapisan L1–L5, Modul M1–M5 &amp; Lab</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-box">
+              <div class="flow-step">TAHAP 4</div>
+              <div class="flow-title">Demonstrasi</div>
+              <div class="flow-desc">Pengujian skenario pada situs salinan</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-box hi">
+              <div class="flow-step">TAHAP 5</div>
+              <div class="flow-title">Evaluasi FEDS</div>
+              <div class="flow-desc">Artifisial + naturalistik (jika kurang → Tahap 3)</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="flow-box">
+              <div class="flow-step">TAHAP 6</div>
+              <div class="flow-title">Komunikasi</div>
+              <div class="flow-desc">Laporan skripsi &amp; lab reproduksi publik</div>
+            </div>
+          </div>
+
+          <div class="card flex-1">
+            <h4>Kebutuhan Desain R1–R8 (Tabel 3.3 — Dikunci Sebelum Periode Uji)</h4>
+            <div class="grid-4" style="gap: 10px; margin-top: 8px;">
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-green">R1 · Tanpa Lisensi</b><br>Seluruh komponen gratis / <i>open-source</i> / paket free
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-green">R2 · 1 Pengelola</b><br>Median notifikasi ≤ 10/hari tanpa pesan berulang
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-green">R3 · Dapat Dibatalkan</b><br>Aksi T1 simpan bukti &amp; memiliki perintah <i>rollback</i>
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-green">R4 · Persetujuan Admin</b><br>0 tindakan berisiko T2 tanpa tombol sah
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-navy">R5 · Deteksi Tepat Waktu</b><br>M1/M2 ≤60 mnt, M3 ≤1 mnt, M4 ≤24 jam
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-navy">R6 · Ringan</b><br>CPU rata-rata ≤ 5%, RAM puncak ≤ 1 GB/modul
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-navy">R7 · Backup Benar</b><br>0 backup rusak lolos; RPO ≤24 jam &amp; RTO ≤4 jam
+              </div>
+              <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:13px;">
+                <b class="hl-navy">R8 · Dipasang Ulang</b><br>1 penguji lain pasang di Ubuntu 24.04 tanpa bantuan
+              </div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>08 / 17 · Metodologi DSR</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 09: TAHAPAN SERANGAN & MODEL ANCAMAN
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Model Ancaman"
+          data-short="Tahapan Serangan & 12 Kelas Ancaman"
+          data-sub="Pemetaan ke CWE, OWASP Top 10:2025, MITRE ATT&CK">
+          <div class="kicker">Model Ancaman</div>
+          <h2>Pemetaan Tahapan Serangan dan Klasifikasi Ancaman</h2>
+          <p class="lead">Enam tahapan serangan judol (mengacu panduan BSSN &amp; temuan STAI-ALI) dipetakan ke kontrol keamanan dan 12 kelas ancaman.</p>
+
+          <div class="grid-3" style="margin-bottom: 16px;">
+            <div class="card card-accent-green">
+              <h4>Di Depan Server (Protect)</h4>
+              <p style="font-size:13.5px;margin-bottom:8px;"><b>1. Pengintaian:</b> pemindaian celah &amp; tebak berkas sensitif.</p>
+              <p style="font-size:13.5px;margin-bottom:10px;"><b>2. Akses Awal:</b> celah plugin, brute force, bot pendaftaran akun.</p>
+              <span class="pill">Kontrol: L1–L4 &amp; cf-guard</span>
+            </div>
+            <div class="card card-accent-amber">
+              <h4>Di Dalam Server (Detect &amp; Respond)</h4>
+              <p style="font-size:13.5px;margin-bottom:6px;"><b>3. Eksekusi:</b> webshell &amp; dropper PHP.</p>
+              <p style="font-size:13.5px;margin-bottom:6px;"><b>4. Persistence:</b> admin siluman, crontab, <code>gs-dbus</code>.</p>
+              <p style="font-size:13.5px;margin-bottom:10px;"><b>5. Penghindaran:</b> plugin palsu &amp; proses tersamar.</p>
+              <span class="pill pill-amber">Kontrol: M1–M3 &amp; M5</span>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>Dampak &amp; Pemulihan (Recover)</h4>
+              <p style="font-size:13.5px;margin-bottom:8px;"><b>6. SEO Poisoning:</b> halaman judol terindeks di mesin pencari atau data situs tercemar.</p>
+              <p style="font-size:13.5px;margin-bottom:10px;">Pemulihan dari arsip cadangan yang sudah terverifikasi keutuhannya.</p>
+              <span class="pill pill-navy">Kontrol: L5 &amp; M4</span>
+            </div>
+          </div>
+
+          <div class="grid-2 flex-1">
+            <div class="card">
+              <h4>12 Kelas Ancaman &amp; Acuan Standar</h4>
+              <p style="font-size:14px;margin:0;">Dua belas kelas ancaman — SQLi, XSS, LFI, RCE, webshell, IDOR, brute force, SSRF, kebocoran informasi, plugin rentan (dicek lewat <b>CVE/CVSS</b> dari NVD/Patchstack), dan scanner — dipetakan ke <b>CWE</b>, <b>OWASP Top 10:2025</b>, dan <b>MITRE ATT&amp;CK</b>. Khusus kelas "judol", karena belum ada padanan resminya, dipakai heuristik lokal yang paling dekat dengan ATT&amp;CK T1608.006.</p>
+            </div>
+            <div class="card">
+              <h4>Pemisahan Status: Percobaan vs Keterpaparan</h4>
+              <p style="font-size:14px;margin:0;">Kalau payload hanya muncul di log tapi aplikasinya tidak rentan, itu dihitung sebagai <b>percobaan</b> dan cuma menambah bobot skor kecil. Tapi kalau versi plugin yang aktif memang cocok dengan CVE dan permintaannya berhasil, itu dianggap <b>keterpaparan</b> nyata — langsung memicu usulan tindakan T2 dan saran pembaruan.</p>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>09 / 17 · Model Ancaman</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 10: LIMA LAPISAN PENCEGAHAN & BACKUP (L1-L5)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Rancangan L1–L5"
+          data-short="Lapisan Pencegahan & Backup (L1–L5)"
+          data-sub="WAF, CAPTCHA/Turnstile, Trigger DB, Hardening, Backup 3-2-1">
+          <div class="kicker">Rancangan Arsitektur · Lapisan Pencegahan &amp; Backup</div>
+          <h2>Lima Lapisan Pertahanan (L1–L5)</h2>
+          <p class="lead">Berada pada jalur permintaan dan aliran data dengan prinsip <i>defense in depth</i>: apabila satu lapisan ditembus, lapisan berikutnya tetap menahan.</p>
+
+          <div class="layer-stack flex-1">
+            <div class="layer-row">
+              <div class="layer-badge">L1</div>
+              <div class="layer-body"><b>WAF Cloudflare Free Tier</b> — Memanfaatkan 5 batas custom rule: <b>4 aturan statis</b> (termasuk pengecualian <i>Skip</i> untuk bot mesin pencari resmi) dan <b>1 aturan dinamis</b> yang merujuk daftar IP <code>hacker</code> kelolaan M5.</div>
+            </div>
+            <div class="layer-row">
+              <div class="layer-badge">L2</div>
+              <div class="layer-body"><b>CAPTCHA, Turnstile &amp; Verifikasi Akun</b> — OJS 3.5 mengaktifkan <b>reCAPTCHA v2 + ALTCHA</b> (<i>proof-of-work</i> mandiri) dengan akun pendaftar baru berstatus <i>disabled</i> sampai diverifikasi manual; login WordPress &amp; SLiMS dilindungi <b>Cloudflare Turnstile</b>.</div>
+            </div>
+            <div class="layer-row">
+              <div class="layer-badge">L3</div>
+              <div class="layer-body"><b>Trigger Database OJS</b> — Menegakkan aturan di level MariaDB meski jalur aplikasi dilewati (mis. via webshell): menonaktifkan pendaftar baru, menolak INSERT akun palsu (<code>.internal</code>, <code>wpsvc</code>), dan mencatat audit perubahan peran admin.</div>
+            </div>
+            <div class="layer-row">
+              <div class="layer-badge">L4</div>
+              <div class="layer-body"><b>Hardening MariaDB (CIS Terpilih)</b> — Akun database terpisah dengan hak minimum per situs, hapus akun anonim &amp; host <code>%</code>, cabut hak <code>FILE</code>/<code>SUPER</code>, hapus DB sisa, dan tutup port 3306 dari jaringan publik. <span style="color:var(--muted);">(Koneksi DB lokal → TLS tidak dimasukkan)</span></div>
+            </div>
+            <div class="layer-row navy">
+              <div class="layer-badge">L5</div>
+              <div class="layer-body"><b>Backup Tiga Tingkat (Aturan 3-2-1)</b> — <b>Tingkat 1:</b> lokal server (harian, RPO 24 jam); <b>Tingkat 2:</b> Telegram self-hosted (&lt;1,9 GB) &amp; GitLab konfigurasi; <b>Tingkat 3:</b> Google Drive dengan <code>rclone copy</code> (bukan <code>sync</code> agar hapus lokal tidak menghapus arsip Drive).</div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>10 / 17 · Lapisan L1–L5</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 11: EMPAT MODUL DETEKSI PER HOST (M1-M4) & ALUR BACKUP
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Rancangan M1–M4"
+          data-short="Modul Deteksi Per Host (M1–M4)"
+          data-sub="Berkas, DB/Akun, Proses Persistence & Gerbang Verifikasi Backup">
+          <div class="kicker">Rancangan Arsitektur · Bidang Deteksi Per Host</div>
+          <h2>Empat Modul Deteksi di Dalam Server (M1–M4)</h2>
+          <p class="lead">Dibangun memakai Bash dan Python pustaka standar dengan prinsip satu modul pemilik tunggal untuk setiap jenis pemeriksaan.</p>
+
+          <div class="grid-2" style="gap: 14px; margin-bottom: 14px;">
+            <div class="card card-accent-green">
+              <h4>M1 · Deteksi Berkas <span class="pill" style="margin:0 0 0 auto;font-size:11px;">Tiap 1 Jam</span></h4>
+              <p style="font-size:13.5px;margin:0;"><code>web-integrity-cek.sh</code> mengecek hash <b>SHA-256</b> terhadap baseline, PHP di folder data, pola IOC, ekstensi ganda (<code>.jpg.php</code>), polyglot gambar, ditambah <code>webscan-wp.sh</code> mingguan untuk plugin samaran.</p>
+            </div>
+            <div class="card card-accent-green">
+              <h4>M2 · Deteksi Database &amp; Akun <span class="pill" style="margin:0 0 0 auto;font-size:11px;">Tiap 1 Jam</span></h4>
+              <p style="font-size:13.5px;margin:0;"><code>db-integrity-cek.sh</code> (hak <code>SELECT</code> saja) mendeteksi akun admin palsu (<code>wpsvc_*</code>), perubahan sandi disertai sesi IP baru, konten judol pada post/biblio, serta kepatuhan hardening MariaDB.</p>
+            </div>
+            <div class="card card-accent-amber">
+              <h4>M3 · Deteksi &amp; Respons Proses <span class="pill pill-amber" style="margin:0 0 0 auto;font-size:11px;">Tiap 1 Menit</span></h4>
+              <p style="font-size:13.5px;margin:0;"><code>persistence-killer.sh</code> membaca <code>/proc</code> untuk proses tersamar (<code>[kcached]</code>, <code>gs-dbus</code>) &amp; crontab <code>www-data</code>. Urutan tetap: kosongkan cron → <code>SIGSTOP</code> → simpan bukti → <code>SIGKILL</code> (proses root &amp; kernel asli tidak disentuh).</p>
+            </div>
+            <div class="card card-accent-navy">
+              <h4>M4 · Verifikasi Backup <span class="pill pill-navy" style="margin:0 0 0 auto;font-size:11px;">Setelah Job + Sabtu</span></h4>
+              <p style="font-size:13.5px;margin:0;"><code>backup-verify.sh</code> memeriksa usia &lt;30 jam, keutuhan arsip &amp; baris <code>"Dump completed"</code> (menangkap dump kosong 20 byte), rasio ukuran ≥50%, serta uji pulih <code>--restore-test</code> ke DB sementara tiap Sabtu.</p>
+            </div>
+          </div>
+
+          <!-- ALUR GERBANG BACKUP (GAMBAR 3.3 PDF) -->
+          <div style="background:var(--bg-tint);border:1px solid var(--green-border);border-radius:11px;padding:12px 16px;">
+            <div style="font:700 11.5px var(--mono);color:var(--green-dark);letter-spacing:0.06em;margin-bottom:8px;">URUTAN BARU BACKUP &amp; VERIFIKASI M4 (GAMBAR 3.3)</div>
+            <div class="flow-row" style="align-items:center;">
+              <div class="flow-box" style="padding:8px 10px;background:#fff;"><div class="flow-title" style="font-size:13px;">Backup Tingkat 1</div><div class="flow-desc">00:10 Web/DB · 02:30 VPS</div></div>
+              <div class="flow-arrow">→</div>
+              <div class="flow-box hi" style="padding:8px 10px;"><div class="flow-title" style="font-size:13px;">Verifikasi M4</div><div class="flow-desc">Cek usia, arsip &amp; ukuran</div></div>
+              <div class="flow-arrow">→</div>
+              <div class="flow-box" style="padding:8px 10px;background:#fff;border-color:var(--green-border);"><div class="flow-title hl-green" style="font-size:13px;">PASS</div><div class="flow-desc">Kirim ke T2/T3 &amp; jalankan rotasi</div></div>
+              <div class="flow-arrow" style="color:var(--danger);">/</div>
+              <div class="flow-box" style="padding:8px 10px;background:var(--danger-soft);border-color:var(--danger-border);"><div class="flow-title hl-danger" style="font-size:13px;">FAIL</div><div class="flow-desc">Tahan pengiriman &amp; rotasi + Alert Telegram</div></div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>11 / 17 · Modul M1–M4</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 12: MODUL KEPUTUSAN M5 & HUMAN IN THE LOOP
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Keputusan M5"
+          data-short="Keputusan Berjenjang (M5) & HITL"
+          data-sub="Tingkat T0–T3, tombol HMAC Telegram, circuit breaker & FREEZE">
+          <div class="kicker">Rancangan Arsitektur · Bidang Keputusan (M5)</div>
+          <h2>Modul Keputusan Berjenjang (M5) dan Kendali Manusia</h2>
+          <p class="lead">Mengacu skala tingkat otomasi Parasuraman dkk. (2000): tindakan otomatis dibatasi pada aksi yang dapat dibatalkan, sedangkan aksi berdampak besar menunggu persetujuan admin.</p>
+
+          <div class="grid-2-wide flex-1">
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <table class="tbl">
+                <thead>
+                  <tr>
+                    <th style="width:14%;">Tingkat</th>
+                    <th style="width:26%;">Pemutus</th>
+                    <th>Contoh Tindakan &amp; Pengaman</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><b class="hl-navy">T0</b><br><span style="font-size:11px;">Amati</span></td>
+                    <td>Otomatis</td>
+                    <td>Mencatat temuan dan mengirim laporan via <code>notify-run.sh</code> (mode bawaan <i>dry-run</i> 3–7 hari).</td>
+                  </tr>
+                  <tr>
+                    <td><b class="hl-amber">T1</b><br><span style="font-size:11px;">Otomatis</span></td>
+                    <td>Deterministik + <i>Circuit Breaker</i></td>
+                    <td>Kunci berkas PHP liar (<code>chmod 000</code> setelah simpan bukti) &amp; blokir IP via <code>cf-guard</code>. Dapat dibatalkan; batas <b>maks. 20 IP &amp; 5 berkas/jam</b>.</td>
+                  </tr>
+                  <tr class="row-highlight">
+                    <td><b class="hl-green">T2</b><br><span style="font-size:11px;">Persetujuan</span></td>
+                    <td>1 Admin (Bot Terpisah)</td>
+                    <td>Karantina permanen, nonaktifkan akun/plugin, terima baseline. Wajib tombol <b>Setujui</b> ber-<b>HMAC-SHA256</b>, nonce 1× pakai, <b>TTL 30 menit</b> (kedaluwarsa = tolak).</td>
+                  </tr>
+                  <tr>
+                    <td><b class="hl-danger">T3</b><br><span style="font-size:11px;">Manual</span></td>
+                    <td>Admin</td>
+                    <td>Rotasi kredensial rahasia, migrasi, dan reset database (daftar periksa).</td>
+                  </tr>
+                </tbody>
+              </table>
+
+              <div class="callout callout-neutral" style="padding:10px 14px;font-size:13.5px;">
+                Hak akses di sini dipisah ketat: pemindai berjalan di akun <code>guard</code> (non-root), eksekusi lewat satu gerbang <code>bg-root</code>, dan bot persetujuan punya akun sendiri (<code>guard-approve</code>). Tidak ada satu pun aksi yang menghapus permanen.
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="card card-accent-danger">
+                <h4>Pengaman Darurat: <code>FREEZE</code></h4>
+                <p style="font-size:13.5px;margin:0;">Perintah <code>/freeze</code> membuat berkas penanda bersama yang menghentikan seluruh aksi otomatis (M3 <code>--auto</code>, <code>cf-guard</code>, SOC-IR). Menghentikan boleh jarak jauh, namun <b>mengaktifkan kembali hanya bisa dari konsol server</b>.</p>
+              </div>
+              <div class="card card-accent-green">
+                <h4>Asisten AI (Read-Only)</h4>
+                <p style="font-size:13.5px;margin:0;">Berjalan non-root tanpa <code>sudo</code>, hanya membaca ringkasan tersaring (tanpa sandi/token/karakter kontrol) sebagai saran bagi admin. Tidak terhubung ke jalur eksekusi perintah.</p>
+              </div>
+              <div class="term" style="font-size:12px;padding:10px 12px;"><span class="p">SOC STAI-ALI Bot</span> · <span class="y">KONFIRMASI BLOKIR (T2)</span>
+Dampak: akses 20.46.43.126 diblokir Cloudflare
+<span class="d">[ Setujui ]   [ Tolak ]   (tombol berlaku 30 menit)</span></div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>12 / 17 · Keputusan M5</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 13: SITUS SALINAN & PAKET LAB REPRODUKSI
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Situs Uji & Lab"
+          data-short="Situs Salinan & Lab Reproduksi"
+          data-sub="Pengujian aman pada salinan & paket instalasi ulang">
+          <div class="kicker">Lingkungan Pengujian &amp; Lab Reproduksi (RM3)</div>
+          <h2>Situs Salinan Terisolasi dan Paket Lab Reproduksi</h2>
+          <p class="lead">Pengujian dijalankan pada salinan situs agar tidak mengganggu layanan aktif, dan seluruh skrip dikemas agar dapat dipasang ulang di server lain.</p>
+
+          <div class="grid-2 flex-1">
+            <div class="card card-accent-green" style="display:flex;flex-direction:column;justify-content:space-between;">
+              <div>
+                <h4>1. Situs Salinan (<code>salin-uji.py</code>)</h4>
+                <p style="font-size:14px;">Salinan 3 situs di VPS yang sama dengan vhost, database, akun, dan berkas log yang dipisahkan dari produksi:</p>
+                <div style="margin: 6px 0 10px;">
+                  <span class="pill">uji.stai-ali.ac.id</span>
+                  <span class="pill">uji-jurnal.stai-ali.ac.id</span>
+                  <span class="pill">uji-library.stai-ali.ac.id</span>
+                </div>
+                <ul style="font-size:14px;">
+                  <li>Akses dibatasi di Nginx khusus <b>IP kantor/DDNS admin + 1 IP uji</b> (akses lain ditolak <code>403</code>).</li>
+                  <li>Selesai skenario, <code>salin-uji.py reset</code> memulihkan situs salinan ke baseline bersih dalam hitungan detik.</li>
+                  <li>Situs salinan dinonaktifkan kembali setelah pengujian selesai.</li>
+                </ul>
+              </div>
+              <div class="term" style="font-size:12px;margin-top:8px;"><span class="p">#</span> salin-uji.py baseline  <span class="g">→ simpan snapshot bersih</span>
+<span class="p">#</span> salin-uji.py reset     <span class="g">→ hapus berkas asing &amp; pulih DB</span></div>
+            </div>
+
+            <div class="card card-accent-navy" style="display:flex;flex-direction:column;justify-content:space-between;">
+              <div>
+                <h4>2. Paket Lab Reproduksi (Tanpa Biaya Lisensi)</h4>
+                <p style="font-size:14px;">Mendukung <b>Ubuntu Server 22.04 / 24.04 LTS</b>, bebas kredensial maupun data pribadi STAI-ALI:</p>
+                <ul style="font-size:14px;">
+                  <li><b>Pemasang tunggal:</b> <code>sudo bash install.sh</code> mengecek OS, memasang paket, dan mengatur hak akses direktori.</li>
+                  <li><b>Pengisian token aman:</b> diminta interaktif dan disimpan di <code>/etc/*.env</code> milik root berizin <code>600</code>.</li>
+                  <li><b>Menu <code>lab.sh</code>:</b> atur IP admin/DDNS, cek status, <b>mode demo aman</b>, baseline, pasang cron, hingga <i>uninstall</i>.</li>
+                  <li><b>Uji R8:</b> dipasang ulang di Ubuntu 24.04 bersih oleh <b>1 penguji selain penulis tanpa bantuan</b>.</li>
+                </ul>
+              </div>
+              <div style="background:#f1f5f9;border:1px solid var(--border-strong);border-radius:8px;padding:9px 12px;font-size:13px;color:var(--ink-body);">
+                Kesesuaian 5 skrip yang ditulis ulang antara versi lab dan produksi diverifikasi melalui nilai hash <b>SHA-256</b>.
+              </div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>13 / 17 · Situs Salinan &amp; Lab</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 14: RENCANA PENGUJIAN (K1-K11, 9 SKENARIO & R1)
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Rencana Uji"
+          data-short="Uji Kesiapan K1–K11 & 9 Skenario"
+          data-sub="S1–S7 positif, N1–N2 negatif & Restore Drill R1">
+          <div class="kicker">Rancangan Evaluasi · Uji Artifisial</div>
+          <h2>Skenario Pengujian dan Uji Kesiapan (<code>uji-skripsi.py</code>)</h2>
+          <p class="lead">Penanda uji dibuat aman (tidak merusak dan tidak membuka koneksi keluar). S1–S4 diulang 3 kali untuk diambil median waktu deteksinya.</p>
+
+          <div class="grid-2-wide flex-1">
+            <div>
+              <table class="tbl" style="font-size:12.8px;">
+                <thead>
+                  <tr><th style="width:11%;">Kode</th><th style="width:13%;">Modul</th><th>Skenario Uji &amp; Keluaran yang Diharapkan</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><b class="hl-navy">S1</b></td><td>M1</td><td>Tanam 4 variasi (PHP di uploads, <code>.js.map.php</code>, plugin heksadesimal, polyglot) → semua <b>FAIL</b> dalam 1 siklus.</td></tr>
+                  <tr><td><b class="hl-navy">S2</b></td><td>M2</td><td>Tiruan insiden 19 Jul di WP, OJS, SLiMS (<code>wpsvc_uji</code>, ganti sandi, IP baru) → <b>FAIL</b> pada ketiga aplikasi.</td></tr>
+                  <tr><td><b class="hl-navy">S3</b></td><td>M3</td><td>Proses menyamar <code>[kcached]</code> &amp; <code>gs-dbus</code> saat <code>--auto</code> → dihentikan urutan tetap; proses root &amp; kernel aman.</td></tr>
+                  <tr><td><b class="hl-navy">S4</b></td><td>M4</td><td>Berkas backup terpotong &amp; dump kosong <b>20 byte</b> → keduanya <b>FAIL</b>; pengiriman &amp; rotasi ditahan.</td></tr>
+                  <tr><td><b class="hl-navy">S5–S6</b></td><td>M5</td><td><code>cf-guard</code> + rollback (S5); tombol T2 sah vs kedaluwarsa/chat asing (S6) → hanya variasi sah dieksekusi.</td></tr>
+                  <tr><td><b class="hl-navy">S7</b></td><td>L2, L3</td><td>Pendaftaran massal OJS &amp; INSERT langsung ke tabel <code>users</code> → tertahan CAPTCHA/<i>disabled</i> &amp; ditolak trigger.</td></tr>
+                  <tr class="row-highlight"><td><b class="hl-green">N1–N2</b></td><td>M1, M5</td><td><b>Uji Negatif:</b> Pembaruan plugin sah (<code>--accept</code>) &amp; usulan blokir IP daftar putih/CIDR luas → <b>0 salah blokir</b>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="card card-accent-green">
+                <h4>Uji Kesiapan Konfigurasi (K1–K11)</h4>
+                <p style="font-size:13.5px;margin:0 0 8px;">Sebelum skenario dijalankan, <code>uji-skripsi.py</code> mengecek 11 konfigurasi (Nginx real IP, pembatas situs salinan, CAPTCHA, trigger, firewall 3306, jadwal, backup, WAF, hardening).</p>
+                <div class="term" style="font-size:11.8px;padding:9px 11px;"><span class="p">#</span> uji-skripsi.py --selftest
+<span class="g">[ OK ]</span> K1–K11 konfigurasi siap
+<span class="d">-&gt; Target fungsi: 9 dari 9 (Wilson CI 95%)</span></div>
+              </div>
+              <div class="card card-accent-navy">
+                <h4>Latihan Pemulihan: Restore Drill (R1)</h4>
+                <p style="font-size:13.5px;margin:0;">Memulihkan backup tingkat 1 ke situs salinan, mencatat waktu pulih (<b>RTO ≤ 4 jam</b>) dan umur salinan (<b>RPO ≤ 24 jam</b>), lalu memindai ulang untuk memastikan hasil pulih bersih.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>14 / 17 · Rencana Pengujian</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 15: METRIK, TIMELINE & ANALISIS STATISTIK
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Metrik & Statistik"
+          data-short="Metrik, Desain Waktu & Statistik"
+          data-sub="Baseline 14 hari vs Evaluasi 28 hari, Mann-Whitney U & Kappa">
+          <div class="kicker">Rancangan Evaluasi · Naturalistik &amp; Statistik</div>
+          <h2>Desain Waktu, Metrik Utama, dan Analisis Statistik</h2>
+          <p class="lead">Durasi kelipatan 7 hari (14 vs 28 hari) menjaga keseimbangan hari kerja dan akhir pekan; daftar pola serangan dibekukan (SHA-256) sebelum Hari-H.</p>
+
+          <div class="timeline-grid" style="margin-bottom: 16px;">
+            <div class="card card-accent-navy" style="text-align:center;padding:13px;">
+              <div style="font:700 11.5px var(--mono);color:var(--navy);">BASELINE (14 HARI)</div>
+              <div style="font-size:19px;font-weight:800;color:var(--ink);margin:4px 0;">21 Nov – 4 Des 2026</div>
+              <div style="font-size:12.5px;color:var(--muted);">Modul mode amati (dry-run); log Nginx produksi diarsipkan harian</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="card card-green-tint card-accent-green" style="text-align:center;padding:13px;">
+              <div style="font:700 11.5px var(--mono);color:var(--green-dark);">HARI-H INTERVENSI</div>
+              <div style="font-size:19px;font-weight:800;color:var(--navy);margin:4px 0;">5 Desember 2026</div>
+              <div style="font-size:12.5px;color:var(--ink-body);">Hardening L4, Trigger L3 baru, SOC-IR <i>enforce</i> &amp; M3 <code>--auto</code> aktif penuh</div>
+            </div>
+            <div class="flow-arrow">→</div>
+            <div class="card card-accent-green" style="text-align:center;padding:13px;">
+              <div style="font:700 11.5px var(--mono);color:var(--green-dark);">EVALUASI (28 HARI)</div>
+              <div style="font-size:19px;font-weight:800;color:var(--ink);margin:4px 0;">5 Des 2026 – 1 Jan 2027</div>
+              <div style="font-size:12.5px;color:var(--muted);">Pengamatan penuh pasca aktivasi; dibandingkan terhadap baseline</div>
+            </div>
+          </div>
+
+          <div class="grid-3 flex-1">
+            <div class="card">
+              <h4>1. Metrik Utama (Diuji Statistik)</h4>
+              <ul style="font-size:13.8px;margin:0;">
+                <li><b>Serangan lolos per hari:</b> permintaan di log Nginx yang cocok pola beku dan dijawab <code>2xx/3xx</code> (juga dinormalkan per 10.000 permintaan).</li>
+                <li>Sumber data independen dari log Nginx, bukan log buatan modul.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h4>2. Uji Statistik Non-Parametrik</h4>
+              <ul style="font-size:13.8px;margin:0;">
+                <li><b>Mann-Whitney U</b> dua sisi (α = 0,05), karena hitungan harian tidak berdistribusi normal.</li>
+                <li><b>Cliff's delta</b> untuk ukuran efek + <b>uji sensitivitas</b> tanpa 1 hari puncak tiap periode.</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h4>3. Validasi &amp; Metrik Deskriptif</h4>
+              <ul style="font-size:13.8px;margin:0;">
+                <li><b>Cohen's kappa:</b> validasi 30 sampel acak/periode oleh 2 penilai terpisah.</li>
+                <li><b>Deskriptif:</b> waktu deteksi (R5), beban CPU ≤5% &amp; RAM ≤1 GB (R6), notifikasi ≤10/hari (R2).</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>15 / 17 · Metrik &amp; Statistik</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 16: JADWAL & RENCANA LUARAN BAB IV
+             ============================================================ -->
+        <section class="slide"
+          data-tag="Jadwal & Bab IV"
+          data-short="Jadwal & Rencana Hasil Bab IV"
+          data-sub="Jadwal penelitian (Tabel 3.14) & target bukti Bab IV">
+          <div class="kicker">Jadwal &amp; Rencana Bab IV</div>
+          <h2>Jadwal Pelaksanaan dan Rencana Penyajian Bab IV</h2>
+          <p class="lead">Susunan jadwal kerja sampai ujian skripsi serta bukti hasil yang akan disajikan pada Bab IV.</p>
+
+          <div class="grid-2 flex-1">
+            <div class="card card-accent-navy">
+              <h4>Jadwal Penelitian (Tabel 3.14)</h4>
+              <table class="tbl" style="font-size:13px;margin-top:6px;">
+                <thead>
+                  <tr><th>Kegiatan</th><th style="width:39%;">Waktu</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Identifikasi, implementasi &amp; <i>dry-run</i> 3–7 hari</td><td>Okt – 4 Des 2026</td></tr>
+                  <tr><td>Pembekuan pola &amp; arsip log <b>Baseline</b> (14 hari)</td><td>21 Nov – 4 Des 2026</td></tr>
+                  <tr class="row-highlight"><td>Periode <b>Evaluasi</b> produksi (28 hari, Hari-H)</td><td>5 Des 2026 – 1 Jan 2027</td></tr>
+                  <tr><td>Uji K1–K11, 9 skenario &amp; <i>restore drill</i> R1</td><td>7 – 18 Des 2026</td></tr>
+                  <tr><td>Uji pemasangan Lab oleh 1 penguji independen</td><td>14 – 20 Des 2026</td></tr>
+                  <tr><td>Validasi instrumen, statistik, Bab IV–V &amp; Sidang</td><td>2 Jan – 5 Feb 2027</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div class="card card-accent-green">
+                <h4>Luaran Bukti pada Bab IV</h4>
+                <ol style="font-size:14px;margin:0;">
+                  <li><b>Analisis Ancaman (RM1):</b> Rekap permintaan per 12 kelas ancaman dan pemetaan bukti insiden.</li>
+                  <li><b>Hasil Skenario (RM2):</b> Tabel capaian S1–S7, N1–N2, beban CPU/RAM modul, serta <i>restore drill</i> R1.</li>
+                  <li><b>Uji Reproduksi (RM3):</b> Laporan pemasangan ulang di Ubuntu 24.04 + verifikasi hash SHA-256.</li>
+                  <li><b>Analisis Statistik (RM4):</b> Hasil uji Mann-Whitney U, Cliff's delta, selang Wilson 95%, dan Cohen's kappa.</li>
+                </ol>
+              </div>
+              <div class="term" style="font-size:12.5px;"><span class="d"># Ringkasan bentuk hasil yang ditargetkan</span>
+S1–S7 Serangan  : <span class="g">Terdeteksi &amp; ditindak ≤ 1 siklus</span>
+N1–N2 Normal    : <span class="g">0 salah blokir (false positive = 0)</span>
+R1 Restore Drill: <span class="g">Hasil pulih bersih · RPO ≤24j · RTO ≤4j</span></div>
+            </div>
+          </div>
+
+          <div class="slide-foot"><span>M. Andyk Maulana · 1002240004 · TI ITTS</span><span>16 / 17 · Jadwal &amp; Bab IV</span></div>
+        </section>
+
+        <!-- ============================================================
+             SLIDE 17: PENUTUP & TANYA JAWAB
+             ============================================================ -->
+        <section class="slide closing-slide"
+          data-tag="Penutup"
+          data-short="Terima Kasih & Tanya Jawab"
+          data-sub="Penutup seminar proposal & masukan penguji">
+          <div class="cover-logo-wrap" style="width:94px;height:94px;margin-bottom:18px;" data-logo="itts"></div>
+          <div class="cover-badge" style="margin-bottom:18px;">TERIMA KASIH</div>
+          <h2 style="font-size:38px;max-width:82%;margin-bottom:12px;">
+            Pertahanan Berlapis dan Backup Terverifikasi untuk Website Kampus
+          </h2>
+          <p class="lead" style="max-width:72%;margin-bottom:28px;">
+            Demikian pemaparan proposal skripsi saya. Mohon arahan, koreksi, dan masukan dari Bapak/Ibu Dewan Penguji untuk penyempurnaan penelitian ini.
+          </p>
+          <div style="background:#f8fafc;border:1px solid var(--border-strong);border-left:4px solid var(--green);border-radius:12px;padding:16px 28px;display:inline-flex;gap:28px;align-items:center;text-align:left;">
+            <div>
+              <div style="font-size:17px;font-weight:800;color:var(--navy);">Muhammad Andyk Maulana</div>
+              <div style="font-size:13.5px;color:var(--green-dark);font-weight:600;margin-top:2px;">NIM: 1002240004 · Prodi Teknologi Informasi · FIK ITTS</div>
+            </div>
+            <div style="width:1px;height:38px;background:var(--border-strong);"></div>
+            <div>
+              <div style="font:700 11px var(--mono);color:var(--muted);text-transform:uppercase;">Dosen Pembimbing</div>
+              <div style="font-size:15px;font-weight:700;color:var(--navy);margin-top:2px;">Tubagus Toifur, S.Kom., M.Kom.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PROGRESS BAR -->
+        <div class="progress-line" id="progressLine" style="width:5.88%;"></div>
+      </div>
+    </main>
+
+    <!-- CONTROL BAR BAWAH (TERSEMBUNYI SAAT FULL SCREEN) -->
+    <footer class="bottombar">
+      <div class="nav-group">
+        <button class="btn icon-btn" id="btnPrev" type="button" aria-label="Slide sebelumnya" title="Slide sebelumnya (←)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <span class="slide-counter" id="slideCounter">1 / 17</span>
+        <button class="btn icon-btn" id="btnNext" type="button" aria-label="Slide berikutnya" title="Slide berikutnya (→ / Spasi)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <div class="timer-box" id="timerBox">
+          <span class="timer-clock" id="timerClock" title="Klik untuk ganti durasi (15 / 10 / 20 menit)">15:00</span>
+          <button class="btn icon-btn" id="btnTimerPlay" type="button" title="Mulai / Jeda Timer (T)">
+            <svg id="icoPlay" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <svg id="icoPause" viewBox="0 0 24 24" fill="currentColor" style="display:none"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+          </button>
+          <button class="btn icon-btn" id="btnTimerReset" type="button" title="Reset Timer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          </button>
+        </div>
+
+        <button class="btn" id="btnFullBottom" type="button" title="Layar Penuh (F)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          <span>Full Screen</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<!-- HUD MELAYANG MINIMALIS KHUSUS MODE FULL SCREEN -->
+<div class="fs-hud" id="fsHud">
+  <button class="btn icon-btn" id="fsPrev" type="button" title="Slide sebelumnya (←)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+  </button>
+  <span class="fs-hud-count" id="fsCount">1 / 17</span>
+  <button class="btn icon-btn" id="fsNext" type="button" title="Slide berikutnya (→)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+  </button>
+  <span class="fs-hud-clock" id="fsClock" title="Timer Sidang (T)">15:00</span>
+  <button class="btn icon-btn" id="fsExit" type="button" title="Keluar Layar Penuh (F / Esc)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+  </button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastEl.classList.remove('show');
+    }, 2600);
+  }
+
+  /* ========================================================================
+     1. LOGO ITTS — DIMUAT LANGSUNG DARI LINK GOOGLE DRIVE
+     ======================================================================== */
+  function renderAllLogos() {
+    var LOGO_URL = 'https://drive.google.com/thumbnail?id=1LCADzmgqL4v7FG9z4eQLizZwxGeLGdeR&sz=w1000';
+    var targets = document.querySelectorAll('[data-logo="itts"]');
+    targets.forEach(function (el) {
+      el.innerHTML = '';
+      var img = document.createElement('img');
+      img.src = LOGO_URL;
+      img.alt = 'Logo Institut Teknologi Tangerang Selatan (ITTS)';
+      el.appendChild(img);
+    });
+  }
+
+  renderAllLogos();
+
+  /* ========================================================================
+     2. INISIALISASI SLIDE & PANEL CARD SEBELAH KIRI
+     ======================================================================== */
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var totalSlides = slides.length;
+  var current = 0;
+
+  var sidebar = document.getElementById('sidebar');
+  var slideList = document.getElementById('slideList');
+  var sidebarLabel = document.getElementById('sidebarLabel');
+  var stageArea = document.getElementById('stageArea');
+  var canvasShell = document.getElementById('canvasShell');
+  var progressLine = document.getElementById('progressLine');
+  var slideCounter = document.getElementById('slideCounter');
+  var fsCount = document.getElementById('fsCount');
+
+  sidebarLabel.textContent = 'Daftar Slide (' + totalSlides + ')';
+
+  var cardButtons = slides.map(function (slide, idx) {
+    var numStr = (idx + 1 < 10 ? '0' : '') + (idx + 1);
+    var tag = slide.getAttribute('data-tag') || 'Slide';
+    var shortTitle = slide.getAttribute('data-short') || ('Slide ' + (idx + 1));
+    var subText = slide.getAttribute('data-sub') || '';
+
+    var card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'slide-card';
+    card.title = numStr + '. ' + shortTitle + (subText ? ' — ' + subText : '');
+    card.innerHTML =
+      '<div class="sc-top">' +
+        '<span class="sc-num">' + numStr + '</span>' +
+        '<span class="sc-tag">' + tag + '</span>' +
+      '</div>' +
+      '<div class="sc-title">' + shortTitle + '</div>' +
+      (subText ? '<div class="sc-sub">' + subText + '</div>' : '');
+
+    card.addEventListener('click', function () { goToSlide(idx); });
+    slideList.appendChild(card);
+    return card;
+  });
+
+  function goToSlide(index) {
+    current = Math.max(0, Math.min(totalSlides - 1, index));
+
+    slides.forEach(function (s, i) { s.classList.toggle('on', i === current); });
+    cardButtons.forEach(function (c, i) { c.classList.toggle('active', i === current); });
+
+    if (cardButtons[current] && !document.body.classList.contains('fs')) {
+      try { cardButtons[current].scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {}
+    }
+
+    var textCount = (current + 1) + ' / ' + totalSlides;
+    slideCounter.textContent = textCount;
+    fsCount.textContent = textCount;
+    progressLine.style.width = (((current + 1) / totalSlides) * 100) + '%';
+  }
+
+  /* ========================================================================
+     3. SCALING KANVAS 1280x720 OTOMATIS (PRESISI DI NORMAL & FULL SCREEN)
+     ======================================================================== */
+  function fitSlide() {
+    var isFs = document.body.classList.contains('fs');
+    var availW, availH;
+
+    if (isFs) {
+      availW = window.innerWidth;
+      availH = window.innerHeight;
+    } else {
+      var rect = stageArea.getBoundingClientRect();
+      availW = Math.max(200, rect.width - 32);
+      availH = Math.max(150, rect.height - 26);
+    }
+
+    var scale = Math.min(availW / 1280, availH / 720);
+    canvasShell.style.transform = 'scale(' + scale.toFixed(5) + ')';
+  }
+
+  window.addEventListener('resize', fitSlide);
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(fitSlide).observe(stageArea);
+  }
+
+  /* ========================================================================
+     4. EXPAND / SHRINK SIDEBAR CARD KIRI
+     ======================================================================== */
+  function toggleSidebar() {
+    if (document.body.classList.contains('fs')) return;
+    sidebar.classList.toggle('collapsed');
+    setTimeout(fitSlide, 60);
+    setTimeout(fitSlide, 260);
+  }
+
+  document.getElementById('btnSidebar').addEventListener('click', toggleSidebar);
+
+  /* ========================================================================
+     5. MODE LAYAR PENUH SEJATI (NATIVE FULLSCREEN API + FALLBACK)
+     ======================================================================== */
+  function getNativeFsElement() {
+    return document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      null;
+  }
+
+  function enterFullScreen() {
+    document.body.classList.add('fs');
+    var el = document.documentElement;
+    var req = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen || el.msRequestFullscreen;
+    if (req) {
+      try {
+        var promise = req.call(el);
+        if (promise && typeof promise.catch === 'function') {
+          promise.catch(function () {});
+        }
+      } catch (e) {}
+    }
+    requestAnimationFrame(fitSlide);
+    setTimeout(fitSlide, 120);
+  }
+
+  function exitFullScreen() {
+    document.body.classList.remove('fs');
+    var ex = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+    if (getNativeFsElement() && ex) {
+      try {
+        var promise = ex.call(document);
+        if (promise && typeof promise.catch === 'function') {
+          promise.catch(function () {});
+        }
+      } catch (e) {}
+    }
+    requestAnimationFrame(fitSlide);
+    setTimeout(fitSlide, 120);
+  }
+
+  function toggleFullScreen() {
+    if (document.body.classList.contains('fs') || getNativeFsElement()) {
+      exitFullScreen();
+    } else {
+      enterFullScreen();
+    }
+  }
+
+  function onFsChange() {
+    var active = !!getNativeFsElement();
+    document.body.classList.toggle('fs', active);
+    requestAnimationFrame(fitSlide);
+    setTimeout(fitSlide, 120);
+  }
+
+  document.addEventListener('fullscreenchange', onFsChange);
+  document.addEventListener('webkitfullscreenchange', onFsChange);
+  document.addEventListener('mozfullscreenchange', onFsChange);
+  document.addEventListener('MSFullscreenChange', onFsChange);
+
+  document.getElementById('btnFullTop').addEventListener('click', toggleFullScreen);
+  document.getElementById('btnFullBottom').addEventListener('click', toggleFullScreen);
+  document.getElementById('fsExit').addEventListener('click', exitFullScreen);
+
+  /* ========================================================================
+     6. NAVIGASI TOMBOL, KEYBOARD & TIMER SIDANG
+     ======================================================================== */
+  document.getElementById('btnPrev').addEventListener('click', function () { goToSlide(current - 1); });
+  document.getElementById('btnNext').addEventListener('click', function () { goToSlide(current + 1); });
+  document.getElementById('fsPrev').addEventListener('click', function () { goToSlide(current - 1); });
+  document.getElementById('fsNext').addEventListener('click', function () { goToSlide(current + 1); });
+
+  var presets = [15 * 60, 10 * 60, 20 * 60];
+  var presetIdx = 0;
+  var remaining = presets[presetIdx];
+  var running = false;
+  var timerIv = null;
+
+  var timerBox = document.getElementById('timerBox');
+  var timerClock = document.getElementById('timerClock');
+  var fsClock = document.getElementById('fsClock');
+  var icoPlay = document.getElementById('icoPlay');
+  var icoPause = document.getElementById('icoPause');
+
+  function formatTime(sec) {
+    var neg = sec < 0;
+    var abs = Math.abs(sec);
+    var m = Math.floor(abs / 60);
+    var s = abs % 60;
+    return (neg ? '-' : '') + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function renderTimer() {
+    var text = formatTime(remaining);
+    timerClock.textContent = text;
+    fsClock.textContent = text;
+
+    var isWarn = remaining <= 180 && remaining > 0;
+    var isOver = remaining <= 0;
+
+    timerBox.classList.toggle('warn', isWarn);
+    timerBox.classList.toggle('over', isOver);
+    fsClock.classList.toggle('warn', isWarn);
+    fsClock.classList.toggle('over', isOver);
+  }
+
+  function toggleTimer() {
+    running = !running;
+    icoPlay.style.display = running ? 'none' : '';
+    icoPause.style.display = running ? '' : 'none';
+    if (running) {
+      timerIv = setInterval(function () {
+        remaining--;
+        if (remaining < -5999) remaining = -5999;
+        renderTimer();
+      }, 1000);
+    } else {
+      clearInterval(timerIv);
+    }
+  }
+
+  function resetTimer() {
+    running = false;
+    clearInterval(timerIv);
+    remaining = presets[presetIdx];
+    icoPlay.style.display = '';
+    icoPause.style.display = 'none';
+    renderTimer();
+  }
+
+  timerClock.addEventListener('click', function () {
+    presetIdx = (presetIdx + 1) % presets.length;
+    resetTimer();
+  });
+
+  document.getElementById('btnTimerPlay').addEventListener('click', toggleTimer);
+  document.getElementById('btnTimerReset').addEventListener('click', resetTimer);
+
+  document.addEventListener('keydown', function (e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+      e.preventDefault();
+      goToSlide(current + 1);
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault();
+      goToSlide(current - 1);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      goToSlide(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      goToSlide(totalSlides - 1);
+    } else if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault();
+      toggleFullScreen();
+    } else if (e.key === 'Escape' && document.body.classList.contains('fs') && !getNativeFsElement()) {
+      e.preventDefault();
+      exitFullScreen();
+    } else if (e.key === 's' || e.key === 'S') {
+      e.preventDefault();
+      toggleSidebar();
+    } else if (e.key === 't' || e.key === 'T') {
+      e.preventDefault();
+      toggleTimer();
+    }
+  });
+
+  goToSlide(0);
+  renderTimer();
+  fitSlide();
+})();
+</script>
+</body>
+</html>
