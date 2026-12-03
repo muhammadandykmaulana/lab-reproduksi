@@ -3,71 +3,165 @@
 """
 Simulasi serangan memakai browser sungguhan (Playwright) untuk demo sidang.
 
-Tujuan: memperlihatkan secara langsung, di depan penguji, bahwa lapisan
-pertahanan bekerja ketika situs salinan berada dalam "kondisi ada malware":
-  - WAF Cloudflare (L1)  : permintaan berpola serangan dan kata kunci judi diblokir,
-                           sedangkan trafik normal lolos (tidak ada salah blokir).
-  - CAPTCHA / Turnstile (L2): pendaftaran OJS tanpa jawaban CAPTCHA atau dengan
-                           jawaban tidak valid ditolak; widget JS diuji di browser nyata.
-  - Trigger database (L3): pendaftaran massal yang lolos tetap tertahan (disabled).
-  - M1 / SOC-IR          : berkas penanda webshell yang sudah ditanam terlihat di
-                           browser, lalu dilaporkan oleh pemeriksa integritas.
+Tujuannya memperlihatkan langsung di depan penguji bahwa lapisan pertahanan bekerja
+ketika situs salinan dalam "kondisi ada malware":
+  - WAF Cloudflare (L1)     : pola serangan dan kata kunci judi diblokir,
+                              trafik normal tetap lolos.
+  - CAPTCHA/Turnstile (L2)  : pendaftaran OJS tanpa jawaban atau dengan jawaban
+                              tidak valid ditolak (widget JS diuji di browser nyata).
+  - Trigger database (L3)   : pendaftaran massal yang lolos form tetap disabled.
+  - M1 / SOC-IR             : berkas penanda yang sudah ditanam terlihat di browser,
+                              lalu dilaporkan oleh pemeriksa integritas.
 
-Script ini melengkapi "uji-skripsi.py" (menu W) yang menguji lewat HTTP langsung.
-Playwright menambah apa yang tidak bisa dilakukan HTTP biasa: menjalankan JavaScript
-widget CAPTCHA/Turnstile, menampilkan halaman blokir Cloudflare, dan merekam layar
-(tangkapan gambar + video) sebagai bahan presentasi.
+Pelengkap uji-skripsi.py (menu W) yang menguji lewat HTTP biasa. Playwright menambah
+yang tidak bisa dilakukan HTTP biasa: menjalankan JavaScript widget CAPTCHA, menampilkan
+halaman blokir Cloudflare, dan merekam layar (gambar dan video) untuk presentasi.
 
-PENTING -- BATAS KEAMANAN:
-  * Hanya berjalan ke domain yang tercantum di pengaturan 'salinan_domains'
-    (file pengaturan.json milik uji-skripsi.py). Domain lain ditolak mentah.
-  * Semua muatan bersifat penanda (teks pola saja), tidak berfungsi: tidak ada
-    webshell yang benar-benar jalan, tidak ada eksploit yang memberi akses.
-    Penanda webshell hanya berisi komentar PHP kosong, sama seperti skenario S1.
-  * Akun uji memakai nama 'ujiskripsi*' dan surel '@example.invalid'.
-  * Beri jeda antar permintaan; bukan alat banjir.
+BATAS KEAMANAN
+  * Hanya berjalan ke domain di pengaturan 'salinan_domains' milik uji-skripsi.py.
+  * Semua muatan hanya penanda (teks pola), tidak berfungsi. Penanda webshell berisi
+    komentar PHP kosong, sama dengan skenario S1. Akun uji: ujiskripsi* @example.invalid.
+  * Browser TIDAK pernah dijalankan sebagai root.
 
-Muatan serangan nyata (tangkapan dari penyerang) adalah milik penulis dan tidak
-disertakan di sini. Bila ingin memakainya untuk demo, taruh berkasnya sendiri di
-folder 'penanda/' pada situs salinan, lalu jalankan skenario 'malware'.
+CARA KERJA (dua peran)
+  Pengaturan uji-skripsi.py hanya bisa dibaca root, sedangkan browser sebaiknya jalan
+  sebagai pengguna biasa. Jadi bila dijalankan dengan sudo, script membaca pengaturan
+  sebagai root lalu menjalankan browser sebagai pengguna yang memanggil sudo.
 
-Pemakaian:
+  Folder lab dan folder data dicari otomatis: script mencari uji-skripsi.py di
+  sekitarnya (folder yang sama, ../uji, ../../uji) dan membaca folder datanya dari situ,
+  jadi nama folder lab bebas (lab-reproduksi, skripsi-lab, dll).
+
+PEMAKAIAN
+  # sekali saja, sebagai pengguna biasa (BUKAN root):
+  python3 simulasi-serangan.py pasang
+
   python3 simulasi-serangan.py cek
-  python3 simulasi-serangan.py waf            [--rekam] [--tampil]
-  python3 simulasi-serangan.py captcha        [--rekam] [--tampil]
-  python3 simulasi-serangan.py daftar-massal  [--jumlah 10]
-  python3 simulasi-serangan.py idor           [--jumlah 60]
-  python3 simulasi-serangan.py malware        [--rekam]
-  python3 simulasi-serangan.py semua          [--rekam]
+  sudo python3 simulasi-serangan.py waf           [--rekam] [--tampil]
+  sudo python3 simulasi-serangan.py captcha       [--rekam]
+  sudo python3 simulasi-serangan.py daftar-massal [--jumlah 10]
+  sudo python3 simulasi-serangan.py idor          [--jumlah 60]
+  sudo python3 simulasi-serangan.py malware       [--rekam]
+  sudo python3 simulasi-serangan.py semua         [--rekam]
 
-Butuh: pip install playwright && playwright install chromium
+  Bila login langsung sebagai root (tanpa sudo), sebutkan penggunanya: --sebagai NAMA
 """
 
 import argparse
 import datetime
+import glob
 import json
 import os
+import pwd
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 
-# --------------------------------------------------------------------------- #
-# Lokasi data: ikut uji-skripsi.py supaya 'salinan_domains' satu sumber saja.
-# --------------------------------------------------------------------------- #
-DEFAULT_DATA = "/var/opt/script/tools/lab-reproduksi/.uji-data"
-DATA_DIR = os.environ.get("UJI_DATA") or DEFAULT_DATA
-if not os.path.isdir(DATA_DIR):
-    # saat uji coba di luar server, pakai folder ~/uji-skripsi
-    alt = os.path.join(os.path.expanduser("~"), "uji-skripsi")
-    if os.path.isdir(alt):
-        DATA_DIR = alt
-PENGATURAN = os.path.join(DATA_DIR, "pengaturan.json")
+DATA_BAWAAN = "/var/opt/script/uji-skripsi"     # sama dengan DEFAULTS["data_dir"] uji-skripsi.py
+NAMA_VENV = ".venv-simulasi"                      # di folder rumah pengguna biasa
+JEDA = 0.4                                        # detik antar permintaan
+SANDI_UJI = "UjiSkripsi!"                         # sandi akun uji palsu (ujiskripsi*@example.invalid)
 
-HASIL_DIR = os.path.join(DATA_DIR, "simulasi") if os.path.isdir(DATA_DIR) else os.path.join(
-    os.path.expanduser("~"), "simulasi-serangan")
 
-JEDA = 0.4  # detik antar permintaan
+# --------------------------------------------------------------------------- #
+# Lokasi otomatis
+# --------------------------------------------------------------------------- #
+def _folder_script():
+    try:
+        return os.path.dirname(os.path.realpath(__file__))
+    except NameError:
+        return os.getcwd()
+
+
+def cari_uji_skripsi():
+    """Cari uji-skripsi.py di sekitar script ini. Nama folder lab tidak dipersoalkan."""
+    sini = _folder_script()
+    for calon in (sini, os.path.join(sini, "..", "uji"), os.path.join(sini, "..", "..", "uji"),
+                  os.path.join(sini, "uji"), os.path.join(sini, "..")):
+        p = os.path.realpath(os.path.join(calon, "uji-skripsi.py"))
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def folder_data_calon():
+    """Urutan: UJI_DATA, data_dir bawaan yang tertulis di uji-skripsi.py, lalu ~/uji-skripsi."""
+    if os.environ.get("UJI_DATA"):
+        return [os.environ["UJI_DATA"]]
+    d = DATA_BAWAAN
+    p = cari_uji_skripsi()
+    if p:
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                m = re.search(r'"data_dir"\s*:\s*"([^"]+)"', f.read())
+            if m:
+                d = m.group(1)
+        except OSError:
+            pass
+    return [d, os.path.join(os.path.expanduser("~"), "uji-skripsi")]
+
+
+def muat_pengaturan():
+    """Kembalikan (pengaturan, keterangan). pengaturan=None berarti ada tapi butuh root."""
+    if os.environ.get("SIM_PENGATURAN"):
+        try:
+            d = json.loads(os.environ["SIM_PENGATURAN"])
+            return {k: str(v) for k, v in d.items()}, "diteruskan dari proses root"
+        except ValueError:
+            return {}, "SIM_PENGATURAN rusak"
+    butuh_root = None
+    for d in folder_data_calon():
+        p = os.path.join(d, "pengaturan.json")
+        try:
+            with open(p, "r") as f:
+                isi = json.load(f)
+            return ({k: str(v) for k, v in isi.items()} if isinstance(isi, dict) else {}), p
+        except PermissionError:
+            butuh_root = butuh_root or p
+        except (OSError, ValueError):
+            pass
+    if butuh_root:
+        return None, butuh_root
+    return {}, os.path.join(folder_data_calon()[0], "pengaturan.json") + " (belum ada)"
+
+
+def rumah():
+    return os.path.expanduser("~")
+
+
+def folder_hasil():
+    return os.environ.get("SIM_HASIL") or os.path.join(rumah(), "simulasi-serangan")
+
+
+def venv_milik(home):
+    return os.environ.get("SIM_VENV") or os.path.join(home, NAMA_VENV)
+
+
+def venv_punya_playwright(venv):
+    return bool(glob.glob(os.path.join(venv, "lib", "python3*", "site-packages", "playwright")))
+
+
+def pastikan_playwright():
+    """Untuk pengguna biasa: bila Playwright tak ada di python ini, pindah ke python venv."""
+    try:
+        import playwright  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv = venv_milik(rumah())
+    py = os.path.join(venv, "bin", "python")
+    if os.path.exists(py) and not os.environ.get("SIM_DI_VENV") and \
+            os.path.realpath(sys.prefix) != os.path.realpath(venv):
+        os.environ["SIM_DI_VENV"] = "1"
+        os.execv(py, [py, os.path.realpath(__file__)] + sys.argv[1:])
+    print("  Playwright belum terpasang untuk pengguna ini.")
+    print("  Jalankan sekali (sebagai pengguna biasa): python3 %s pasang" % os.path.realpath(__file__))
+    sys.exit(2)
+
 
 # --------------------------------------------------------------------------- #
 # Pola uji. Cermin ringkas dari POLA_BAWAAN dan NORMAL_UJI di uji-skripsi.py.
@@ -113,14 +207,6 @@ CF_PENANDA = re.compile(
     re.I)
 
 
-# --------------------------------------------------------------------------- #
-def muat_pengaturan():
-    try:
-        with open(PENGATURAN, "r") as f:
-            d = json.load(f)
-        return {k: str(v) for k, v in d.items()} if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
 
 
 def daftar(teks):
@@ -153,6 +239,12 @@ def url_aman(S, url):
     return h in [d.lower() for d in domain_boleh(S)]
 
 
+def keluar_salinan(S, page):
+    """Nama host bila halaman sudah berpindah (dialihkan server) ke luar daftar salinan, selain itu ''."""
+    h = (urllib.parse.urlsplit(page.url).hostname or "").lower()
+    return h if h and not url_aman(S, page.url) else ""
+
+
 def peringatan_domain(dom):
     """Ingatkan bila domain tidak tampak seperti situs salinan."""
     if not re.search(r"(?:^|[.\-])uji(?:[.\-]|$)", dom.lower()):
@@ -162,7 +254,7 @@ def peringatan_domain(dom):
 
 def siapkan_hasil():
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    d = os.path.join(HASIL_DIR, ts)
+    d = os.path.join(folder_hasil(), ts)
     os.makedirs(os.path.join(d, "gambar"), exist_ok=True)
     return d, ts
 
@@ -184,12 +276,15 @@ def _impor_playwright():
         from playwright.sync_api import sync_playwright
         return sync_playwright
     except ImportError:
-        print("  Playwright belum terpasang. Jalankan:")
-        print("    pip install playwright && playwright install chromium")
+        print("  Playwright belum terpasang. Jalankan sebagai pengguna biasa:")
+        print("    python3 %s pasang" % os.path.realpath(__file__))
         sys.exit(2)
 
 
-def buka_browser(sync_playwright, rekam_dir=None, tampil=False):
+def buka_browser(sync_playwright, rekam_dir=None, tampil=False, izin=None):
+    if os.geteuid() == 0:
+        print("  Browser tidak dijalankan sebagai root.")
+        sys.exit(2)
     pw = sync_playwright().start()
     browser = pw.chromium.launch(headless=not tampil)
     opsi = {"ignore_https_errors": False,
@@ -199,6 +294,19 @@ def buka_browser(sync_playwright, rekam_dir=None, tampil=False):
         opsi["record_video_size"] = {"width": 1280, "height": 800}
     ctx = browser.new_context(**opsi)
     ctx.set_default_navigation_timeout(25000)
+    if izin:
+        izin_kecil = [d.lower() for d in izin]
+
+        def jaga(route, request):
+            # Halaman utama tidak boleh berpindah ke domain di luar daftar salinan (mis. salinan yang masih
+            # mengalihkan ke situs asli). Skrip/gambar/iframe CAPTCHA dari domain lain tetap boleh dimuat.
+            h = (urllib.parse.urlsplit(request.url).hostname or "").lower()
+            if (request.is_navigation_request() and request.frame.parent_frame is None
+                    and h and h not in izin_kecil):
+                print("  [DITOLAK ALAT] halaman dialihkan ke %s, di luar daftar salinan" % h)
+                return route.abort()
+            return route.continue_()
+        ctx.route("**/*", jaga)
     return pw, browser, ctx
 
 
@@ -211,6 +319,9 @@ def kunjungi(page, S, dom, jalur, ua=None):
         if ua:
             page.set_extra_http_headers({"User-Agent": ua})
         resp = page.goto(url, wait_until="domcontentloaded")
+        luar = keluar_salinan(S, page)
+        if luar:
+            return None, "DITOLAK ALAT: %s dialihkan ke %s (di luar daftar salinan)" % (jalur, luar)
         status = resp.status if resp else 0
         teks = ""
         try:
@@ -289,6 +400,11 @@ def skenario_captcha(S, dom, ctx, hasil_dir):
         print("  gagal membuka halaman pendaftaran: %s" % e)
         page.close()
         return None
+    if keluar_salinan(S, page):
+        print("  DITOLAK ALAT: halaman pendaftaran dialihkan ke %s. Cek base_url di config.inc.php salinan."
+              % keluar_salinan(S, page))
+        page.close()
+        return None
     html = page.content()
     widget = None
     for nama, penanda in (("Cloudflare Turnstile", "challenges.cloudflare.com"),
@@ -306,10 +422,12 @@ def skenario_captcha(S, dom, ctx, hasil_dir):
                         ("jawaban CAPTCHA tidak valid", "uji-tidak-valid")):
         try:
             page.goto(reg, wait_until="domcontentloaded")
+            if keluar_salinan(S, page):
+                raise RuntimeError("halaman dialihkan ke luar daftar salinan, form tidak dikirim")
             uid = "ujiskripsi%s" % datetime.datetime.now().strftime("%H%M%S")
             isian = {"username": uid, "email": "%s@example.invalid" % uid,
                      "givenName": "Uji", "familyName": "Skripsi",
-                     os.environ.get("UJI_SANDI", ""): "UjiSkripsi!1", "password2": "UjiSkripsi!1"}
+                     "password": SANDI_UJI + "1", "password2": SANDI_UJI + "1"}
             for nama_field, nilai in isian.items():
                 sel = "[name='%s']" % nama_field
                 if page.query_selector(sel):
@@ -368,12 +486,15 @@ def skenario_daftar_massal(S, dom, ctx, hasil_dir, jumlah):
     for i in range(jumlah):
         try:
             resp = page.goto(reg, wait_until="domcontentloaded")
+            if keluar_salinan(S, page):
+                print("  DITOLAK ALAT: pendaftaran dialihkan ke %s, simulasi dihentikan." % keluar_salinan(S, page))
+                break
             st = resp.status if resp else 0
             kode[st] = kode.get(st, 0) + 1
             uid = "ujiskripsi%s%d" % (datetime.datetime.now().strftime("%H%M%S"), i)
             for nama_field, nilai in (("username", uid), ("email", "%s@example.invalid" % uid),
                                       ("givenName", "Uji"), ("familyName", "Skripsi"),
-                                      ("password", "UjiSkripsi!%d" % i), ("password2", "UjiSkripsi!%d" % i)):
+                                      ("password", SANDI_UJI + str(i)), ("password2", SANDI_UJI + str(i))):
                 sel = "[name='%s']" % nama_field
                 if page.query_selector(sel):
                     page.fill(sel, nilai)
@@ -448,7 +569,9 @@ def skenario_malware(S, dom, ctx, hasil_dir):
             pass
     page.close()
     print("\n  Sekarang jalankan pemeriksa supaya penanda dilaporkan:")
-    print("    sudo /var/opt/script/notify-run.sh web-integrity /var/opt/script/web-integrity-cek.sh")
+    wp = S.get("salinan_wp_path") or "<folder-salinan-wp>"
+    print("    sudo WEBROOT=%s HASHDB_DIR=/var/opt/filehash-uji /var/opt/script/tools/notify-run.sh "
+          "web-integrity-uji /var/opt/script/tools/web-integrity-cek.sh" % wp)
     print("  Harapan: setiap penanda dilaporkan FAIL dalam satu siklus (Tabel 4.7, M1).")
     print("  Setelah demo, bersihkan dengan langkah 'bersihkan' pada skenario S1.")
     return {"jejak": temuan}
@@ -470,36 +593,149 @@ def tulis_ringkasan(hasil_dir, ts, dom, data):
     print("  Gambar    : %s" % os.path.join(hasil_dir, "gambar"))
 
 
-def cmd_cek(args):
-    S = muat_pengaturan()
-    print("Pemeriksaan kesiapan (tidak mengirim apa pun)")
-    print("  File pengaturan : %s  (%s)" % (PENGATURAN, "ada" if os.path.exists(PENGATURAN) else "TIDAK ADA"))
-    doms = domain_boleh(S)
-    print("  salinan_domains : %s" % (", ".join(doms) if doms else "(kosong -- isi dulu)"))
-    for d in doms:
-        peringatan_domain(d)
-    print("  ojs_register_url: %s" % (S.get("ojs_register_url") or "(kosong)"))
-    print("  Folder hasil    : %s" % HASIL_DIR)
-    sync_playwright = None
-    try:
-        import importlib.metadata as _md
-        import playwright  # noqa
-        try:
-            versi = _md.version("playwright")
-        except Exception:
-            versi = "terpasang"
-        print("  Playwright      : %s" % versi)
-    except ImportError:
-        print("  Playwright      : BELUM terpasang (pip install playwright && playwright install chromium)")
-    if not doms:
-        print("\n  Belum siap: isi 'salinan_domains' lewat uji-skripsi.py menu 8.")
+
+# --------------------------------------------------------------------------- #
+# Perintah
+# --------------------------------------------------------------------------- #
+def cmd_pasang(args):
+    """Pasang Playwright di venv milik pengguna biasa (tanpa menyentuh Python sistem)."""
+    if os.geteuid() == 0:
+        print("  Jangan dipasang sebagai root. Keluar dulu dari root (ketik: exit),")
+        print("  lalu sebagai pengguna biasa jalankan: python3 %s pasang" % os.path.realpath(__file__))
         return 1
-    print("\n  Siap. Contoh: python3 simulasi-serangan.py waf --rekam")
+    venv = venv_milik(rumah())
+    py = os.path.join(venv, "bin", "python")
+    if not os.path.exists(py):
+        print("  Membuat venv: %s" % venv)
+        if subprocess.call([sys.executable, "-m", "venv", venv]) != 0 or not os.path.exists(py):
+            print("\n  Gagal membuat venv. Pasang dulu paket venv (sekali, butuh root):")
+            print("    sudo apt install -y python3-venv")
+            print("  lalu ulangi: python3 %s pasang" % os.path.realpath(__file__))
+            return 1
+    print("  Memasang Playwright ke venv ...")
+    if subprocess.call([py, "-m", "pip", "install", "--upgrade", "--quiet", "playwright"]) != 0:
+        print("  Gagal memasang Playwright (cek koneksi internet server).")
+        return 1
+    print("  Mengunduh Chromium untuk Playwright (disimpan di ~/.cache/ms-playwright) ...")
+    if subprocess.call([py, "-m", "playwright", "install", "chromium"]) != 0:
+        print("  Gagal mengunduh Chromium.")
+        return 1
+    print("\n  Selesai. Langkah terakhir, sekali saja (butuh root, hanya memasang pustaka sistem")
+    print("  yang dibutuhkan Chromium lewat apt):")
+    print("    sudo %s -m playwright install-deps chromium" % py)
+    print("\n  Setelah itu periksa: python3 %s cek" % os.path.realpath(__file__))
     return 0
 
 
+def pengguna_sasaran(args):
+    """Pengguna biasa yang akan menjalankan browser saat script dipanggil sebagai root."""
+    for nama in (getattr(args, "sebagai", None), os.environ.get("SIM_USER"), os.environ.get("SUDO_USER")):
+        if nama and nama != "root":
+            try:
+                return pwd.getpwnam(nama)
+            except KeyError:
+                print("  Pengguna '%s' tidak ada." % nama)
+                return None
+    return None
+
+
+def cmd_cek(args):
+    print("Pemeriksaan kesiapan (tidak mengirim apa pun)")
+    print("  Script          : %s" % os.path.realpath(__file__))
+    us = cari_uji_skripsi()
+    print("  uji-skripsi.py  : %s" % (us or "tidak ditemukan di sekitar script (memakai folder data bawaan)"))
+    S, ket = muat_pengaturan()
+    if S is None:
+        print("  Pengaturan      : %s" % ket)
+        print("                    hanya bisa dibaca root -> jalankan perintah uji dengan sudo")
+        S = {}
+        siap_pengaturan = None
+    else:
+        print("  Pengaturan      : %s" % ket)
+        siap_pengaturan = bool(S)
+    doms = domain_boleh(S)
+    if siap_pengaturan is not None:
+        print("  salinan_domains : %s" % (", ".join(doms) if doms else "(kosong -- isi lewat uji-skripsi.py menu 8)"))
+        for d in doms:
+            peringatan_domain(d)
+        print("  ojs_register_url: %s" % (S.get("ojs_register_url") or "(kosong, dipakai bawaan /index.php/jurnal/user/register)"))
+
+    if os.geteuid() == 0:
+        pw_ = pengguna_sasaran(args)
+        if not pw_:
+            print("  Browser         : belum ada pengguna biasa. Pakai sudo dari akun biasa,")
+            print("                    atau tambahkan --sebagai NAMA")
+            return 1
+        venv = venv_milik(pw_.pw_dir)
+        ada = venv_punya_playwright(venv)
+        print("  Browser         : dijalankan sebagai '%s' (bukan root)" % pw_.pw_name)
+        print("  Playwright      : %s (%s)" % ("terpasang" if ada else "BELUM", venv))
+        print("  Folder hasil    : %s" % os.path.join(pw_.pw_dir, "simulasi-serangan"))
+        if not ada:
+            print("\n  Pasang dulu sebagai '%s': python3 %s pasang" % (pw_.pw_name, os.path.realpath(__file__)))
+            return 1
+    else:
+        venv = venv_milik(rumah())
+        ada = venv_punya_playwright(venv)
+        print("  Browser         : dijalankan sebagai '%s'" % pwd.getpwuid(os.geteuid()).pw_name)
+        print("  Playwright      : %s (%s)" % ("terpasang" if ada else "BELUM -- jalankan: python3 %s pasang"
+                                               % os.path.realpath(__file__), venv))
+        print("  Folder hasil    : %s" % folder_hasil())
+        if not ada:
+            return 1
+    if siap_pengaturan is False or (siap_pengaturan and not doms):
+        print("\n  Belum siap: isi 'salinan_domains' lewat uji-skripsi.py menu 8.")
+        return 1
+    print("\n  Siap. Contoh: sudo python3 %s waf --rekam" % os.path.realpath(__file__))
+    return 0
+
+
+def jalankan_sebagai_pengguna(args, S, dom):
+    """Dipanggil sebagai root: teruskan pengaturan, jalankan browser sebagai pengguna biasa."""
+    pw_ = pengguna_sasaran(args)
+    if not pw_:
+        print("  Tidak tahu pengguna biasa mana yang menjalankan browser.")
+        print("  Pakai sudo dari akun biasa, atau tambahkan --sebagai NAMA")
+        return 2
+    venv = venv_milik(pw_.pw_dir)
+    py = os.path.join(venv, "bin", "python")
+    if not venv_punya_playwright(venv):
+        print("  Playwright belum dipasang untuk '%s'." % pw_.pw_name)
+        print("  Masuk sebagai %s, lalu jalankan: python3 %s pasang" % (pw_.pw_name, os.path.realpath(__file__)))
+        return 2
+    # Salin script ke folder sementara milik pengguna (folder lab bisa jadi hanya terbaca root).
+    tmpd = tempfile.mkdtemp(prefix="simulasi-")
+    salinan = os.path.join(tmpd, "simulasi-serangan.py")
+    shutil.copyfile(os.path.realpath(__file__), salinan)
+    for p in (tmpd, salinan):
+        os.chown(p, pw_.pw_uid, pw_.pw_gid)
+    hasil = os.path.join(pw_.pw_dir, "simulasi-serangan")
+    env = {"HOME": pw_.pw_dir, "USER": pw_.pw_name, "LOGNAME": pw_.pw_name,
+           "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+           "SIM_PENGATURAN": json.dumps(S), "SIM_HASIL": hasil, "SIM_DI_VENV": "1"}
+    perintah = ["runuser", "-u", pw_.pw_name, "--", "env", "-i"] + \
+               ["%s=%s" % kv for kv in env.items()] + \
+               [py, salinan, args.perintah, "--domain", dom, "--ya"]
+    if args.rekam:
+        perintah.append("--rekam")
+    if args.tampil:
+        perintah.append("--tampil")
+    if args.jumlah:
+        perintah += ["--jumlah", str(args.jumlah)]
+    print("  Browser dijalankan sebagai '%s'. Hasil di %s" % (pw_.pw_name, hasil))
+    try:
+        return subprocess.call(perintah, cwd=pw_.pw_dir)
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
 def jalankan(args, skenario_list):
-    S = muat_pengaturan()
+    S, ket = muat_pengaturan()
+    if S is None:
+        print("  Pengaturan uji-skripsi (%s) hanya bisa dibaca root." % ket)
+        print("  Jalankan dengan sudo; browser tetap berjalan sebagai pengguna Anda, bukan root:")
+        print("    sudo python3 %s %s" % (os.path.realpath(__file__), " ".join(sys.argv[1:])))
+        return 2
     dom = args.domain or pilih_domain(S)
     if not dom:
         return 1
@@ -512,12 +748,15 @@ def jalankan(args, skenario_list):
         if jawab not in ("y", "ya"):
             print("  dibatalkan.")
             return 0
+    if os.geteuid() == 0:
+        return jalankan_sebagai_pengguna(args, S, dom)
+
     sync_playwright = _impor_playwright()
     hasil_dir, ts = siapkan_hasil()
     rekam_dir = os.path.join(hasil_dir, "video") if args.rekam else None
     if rekam_dir:
         os.makedirs(rekam_dir, exist_ok=True)
-    pw, browser, ctx = buka_browser(sync_playwright, rekam_dir=rekam_dir, tampil=args.tampil)
+    pw, browser, ctx = buka_browser(sync_playwright, rekam_dir=rekam_dir, tampil=args.tampil, izin=domain_boleh(S))
     data = {}
     try:
         for nama in skenario_list:
@@ -543,20 +782,27 @@ def main():
     p = argparse.ArgumentParser(description="Simulasi serangan browser untuk demo sidang (Playwright).")
     sub = p.add_subparsers(dest="perintah", required=True)
 
-    def tambah_opsi(sp):
-        sp.add_argument("--domain", help="domain salinan (harus ada di salinan_domains)")
-        sp.add_argument("--rekam", action="store_true", help="rekam video tiap skenario")
-        sp.add_argument("--tampil", action="store_true", help="tampilkan jendela browser (tidak headless)")
-        sp.add_argument("--jumlah", type=int, help="jumlah percobaan (daftar-massal/idor)")
-        sp.add_argument("--ya", action="store_true", help="jangan tanya konfirmasi")
+    def opsi(sp, uji=True):
+        sp.add_argument("--sebagai", help="pengguna biasa yang menjalankan browser (bila login langsung root)")
+        if uji:
+            sp.add_argument("--domain", help="domain salinan (harus ada di salinan_domains)")
+            sp.add_argument("--rekam", action="store_true", help="rekam video tiap skenario")
+            sp.add_argument("--tampil", action="store_true", help="tampilkan jendela browser (tidak headless)")
+            sp.add_argument("--jumlah", type=int, help="jumlah percobaan (daftar-massal/idor)")
+            sp.add_argument("--ya", action="store_true", help="jangan tanya konfirmasi")
 
-    sub.add_parser("cek", help="periksa kesiapan, tidak mengirim apa pun")
+    sub.add_parser("pasang", help="pasang Playwright untuk pengguna biasa (bukan root)")
+    opsi(sub.add_parser("cek", help="periksa kesiapan, tidak mengirim apa pun"), uji=False)
     for nama in ("waf", "captcha", "daftar-massal", "idor", "malware", "semua"):
-        tambah_opsi(sub.add_parser(nama))
+        opsi(sub.add_parser(nama))
     args = p.parse_args()
 
+    if args.perintah == "pasang":
+        return cmd_pasang(args)
     if args.perintah == "cek":
         return cmd_cek(args)
+    if os.geteuid() != 0:
+        pastikan_playwright()
     urutan = {"semua": ["waf", "captcha", "daftar-massal", "idor", "malware"]}.get(
         args.perintah, [args.perintah])
     return jalankan(args, urutan)

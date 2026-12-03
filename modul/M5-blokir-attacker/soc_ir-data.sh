@@ -99,7 +99,8 @@ for u in ("bodyguard-scan.timer", "persistence-killer.timer", "cf-guard.timer", 
           "bodyguard-gatekeeper.service", "soc_ir.timer"):
     st = subprocess.run(["systemctl", "is-active", u], capture_output=True, text=True).stdout.strip() or "?"
     out.append("  %-30s %s" % (u, st))
-out.append(""); out.append("Hasil terakhir tiap modul (rc 0 = bersih):")
+out.append(""); out.append("Hasil terakhir tiap modul (rc 0 = bersih, rc 1 = ada temuan yang sudah dikirim modulnya, "
+           "rc 2 atau lebih = skripnya sendiri galat). rc 1 BUKAN berarti modul rusak:")
 for n in ("web-integrity", "db-integrity", "persistence", "backup-verify", "cek-semua"):
     logs = sorted(glob.glob("/var/log/audit-run/%s-*.log" % n), key=os.path.getmtime)
     rc = open("/var/lib/audit-run/%s.rc" % n).read().strip() if os.path.exists("/var/lib/audit-run/%s.rc" % n) else "-"

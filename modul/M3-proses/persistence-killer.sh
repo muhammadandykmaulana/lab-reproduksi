@@ -53,7 +53,8 @@ fi
 if [ "$MODE" = kill ] && freeze_aktif; then
   echo "FREEZE aktif ($FREEZE_FILE): tidak ada tindakan. $(freeze_alasan)"; exit 0
 fi
-exec 9>/run/persistence-killer.lock 2>/dev/null && { flock -n 9 || { echo "[!] Proses sebelumnya masih jalan."; exit 0; }; }
+# catatan: "exec 9>... 2>/dev/null" akan membuang stderr SELURUH skrip; galat pembukaan berkas kunci cukup diabaikan
+{ exec 9>/run/persistence-killer.lock; } 2>/dev/null && { flock -n 9 || { echo "[!] Proses sebelumnya masih jalan."; exit 0; }; }
 
 # ----------------------------------------------------------------- daftar IOC (ubah di sini bila ada varian baru)
 SYSPATH_RE='^/(usr|bin|sbin|lib|lib32|lib64|opt|snap)/'
@@ -123,7 +124,7 @@ scan_procs() {
     [ -n "$weak" ] && why+="$weak; "
     peer=$(echo "$conns" | grep "pid=$p," | awk '{print $4}' | sort -u | tr '\n' ' ')
     if [ "$user" = root ] && [ "$INCROOT" -eq 0 ]; then
-      warn "pid=$p milik root, dilewati (pakai --include-root bila yakin): exe=$(clean "$exe" 100) alasan: $why"
+      warn "pid=$p milik root, hanya dilaporkan (pakai --include-root bila yakin): exe=$(clean "$exe" 100), alasan: $why"
       continue
     fi
     CAND+=("$p"); WHY[$p]=$why; EXE[$p]=$exe; ARGV[$p]=$args; USR[$p]=$user; PEER[$p]=$peer
@@ -131,24 +132,28 @@ scan_procs() {
 }
 sec "1. Proses (kriteria program, bukan hanya nama)"
 scan_procs
-if [ ${#CAND[@]} -eq 0 ]; then ok "Tidak ada proses yang menyamar / berjalan dari folder writable"; fi
+if [ ${#CAND[@]} -eq 0 ]; then ok "tidak ada proses yang menyamar atau berjalan dari folder yang bisa ditulis"; fi
 for p in "${CAND[@]}"; do
   ioc "pid=$p user=${USR[$p]} exe=$(clean "${EXE[$p]}" 120) args=[$(clean "${ARGV[$p]}" 60)] alasan: ${WHY[$p]}${PEER[$p]:+koneksi: ${PEER[$p]}}"
 done
 
 # ----------------------------------------------------------------- 2. cron
 CRON_BAD=0
+# Crontab www-data dibaca LANGSUNG dari berkas spool. "crontab -u www-data -l" ditolak bila www-data ada di
+# /etc/cron.deny (saran --harden dan cek-all), padahal crontab yang sudah terlanjur ada tetap dijalankan cron.
+CRON_SPOOL=${CRON_SPOOL:-/var/spool/cron/crontabs}
+CRONF="$CRON_SPOOL/$WWW"
 sec "2. Cron"
 if [ "$NOCRON" -eq 1 ]; then info "dilewati (--no-cron)"; else
-  crontab -u "$WWW" -l > "$TMP/cron-www" 2>/dev/null
+  if [ -f "$CRONF" ]; then cat -- "$CRONF" > "$TMP/cron-www" 2>/dev/null; else crontab -u "$WWW" -l > "$TMP/cron-www" 2>/dev/null; fi
   if grep -qvE '^[[:space:]]*(#|$)' "$TMP/cron-www" 2>/dev/null || grep -qE "$GS_RE" "$TMP/cron-www" 2>/dev/null; then
     CRON_BAD=1
     if grep -qE "$CRON_RE" "$TMP/cron-www"; then ioc "crontab $WWW berisi pola persistence: $(grep -E "$CRON_RE" "$TMP/cron-www" | head -1 | cut -c1-110)..."
-    else fail "crontab $WWW tidak kosong ($(grep -cvE '^[[:space:]]*(#|$)' "$TMP/cron-www") baris)"; fi
+    else fail "crontab $WWW berisi $(grep -cvE '^[[:space:]]*(#|$)' "$TMP/cron-www") baris jadwal (seharusnya kosong)"; fi
   else ok "crontab $WWW kosong"; fi
-  for f in /etc/crontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
+  for f in /etc/crontab /etc/cron.d/* "$CRON_SPOOL"/*; do
     [ -f "$f" ] || continue
-    [ "$f" = "/var/spool/cron/crontabs/$WWW" ] && continue
+    [ "$f" = "$CRONF" ] && continue
     grep -qE "$CRON_RE" "$f" 2>/dev/null && ioc "$f berisi pola persistence (hanya dilaporkan, tidak diubah)"
   done
 fi
@@ -257,7 +262,7 @@ if [ "$MODE" = kill ]; then
     keepf=(); for f in "${NEUT[@]}"; do [ "$(stat -c %U "$f" 2>/dev/null)" = "$WWW" ] && keepf+=("$f"); done
     NEUT=("${keepf[@]}")
     if [ ${#CAND[@]} -gt "$MAX_AUTO" ]; then
-      m="persistence-killer ANOMALI $(hostname): ${#CAND[@]} proses kandidat (> $MAX_AUTO). Tidak ada tindakan otomatis. Periksa manual: persistence-killer.sh --dry-run"
+      m="persistence-killer $(hostname): ${#CAND[@]} proses kandidat, lebih dari batas $MAX_AUTO. Tidak ada yang dihentikan otomatis. Periksa manual: persistence-killer.sh --dry-run"
       echo "  [FAIL] $m"; NF=$((NF+1)); send_tg "$m"; flush_auto; exit 1
     fi
   fi
@@ -267,13 +272,15 @@ if [ "$MODE" = kill ]; then
     mkdir -p "$RUNDIR" && chmod 700 "$BUKTI_DIR" "$RUNDIR" 2>/dev/null
     echo "  Rencana: crontab $WWW $([ $CRON_BAD -eq 1 ] && echo 'dicadangkan lalu dikosongkan' || echo 'tidak diubah'); unit: ${#UNITS[@]}; proses: ${#CAND[@]}; berkas dinetralkan: ${#NEUT[@]}"
     if [ "$YES" -ne 1 ]; then
-      read -rp "  Lanjutkan? Bukti disalin ke $RUNDIR dulu. [y/N] " a
+      read -rp "  Lanjutkan? Bukti disalin dulu ke $RUNDIR. [y/N] " a
       [ "$a" = y ] || { echo "  Dibatalkan, tidak ada yang diubah."; exit 1; }
     fi
     # urutan: cron dulu (agar tidak hidup lagi), unit, proses, berkas
     if [ $CRON_BAD -eq 1 ] && [ "$NOCRON" -eq 0 ]; then
       bukti_teks "crontab-$WWW" < "$TMP/cron-www"
-      crontab -u "$WWW" -r 2>/dev/null && act "crontab $WWW dicadangkan ke $RUNDIR lalu dikosongkan"
+      crontab -u "$WWW" -r 2>/dev/null; rm -f -- "$CRONF"
+      if [ -s "$CRONF" ]; then fail "crontab $WWW gagal dikosongkan: $CRONF"
+      else act "crontab $WWW dicadangkan ke $RUNDIR lalu dikosongkan"; fi
     fi
     for u in "${UNITS[@]}"; do
       n=$(basename "$u")
@@ -292,8 +299,8 @@ if [ "$MODE" = kill ]; then
     chmod 600 "$RUNDIR/laporan.txt" 2>/dev/null
     sleep 2
     scan_procs
-    if [ ${#CAND[@]} -gt 0 ]; then fail "masih ada proses kandidat setelah SIGKILL: ${CAND[*]}"; else ok "pemeriksaan ulang: tidak ada proses kandidat"; fi
-    info "periksa lagi setelah menit 00 (cron per jam) dan sesudah 24 jam: ss -tnp, ps, crontab -u $WWW -l"
+    if [ ${#CAND[@]} -gt 0 ]; then fail "masih ada proses kandidat setelah SIGKILL: ${CAND[*]}"; else ok "diperiksa ulang: tidak ada proses kandidat lagi"; fi
+    info "periksa lagi setelah menit 00 (cron tiap jam) dan sesudah 24 jam: ss -tnp, ps, isi $CRONF"
   fi
 fi
 
@@ -301,7 +308,7 @@ echo; echo "=============================================="
 echo "RINGKASAN persistence-killer v$VER: mode=$MODE temuan=$NF peringatan=$NW proses_dihentikan=$NK aksi=$NA"
 [ "$MODE" = kill ] && echo "Bukti: $RUNDIR"
 if [ "$MODE" = kill ] && [ "$NOTIFY" -eq 1 ] && [ $((NA + NK)) -gt 0 ]; then
-  send_tg "persistence-killer $(hostname): $([ "$AUTO" -eq 1 ] && echo "AUTO-KILL" || echo "--kill") dijalankan. temuan=$NF proses_dihentikan=$NK aksi=$NA. Bukti: $RUNDIR"
+  send_tg "persistence-killer $(hostname): $([ "$AUTO" -eq 1 ] && echo "mode auto" || echo "--kill") menindak $NK proses dan $NA tindakan lain ($NF temuan). Bukti: $RUNDIR"
 fi
 flush_auto
 [ "$NF" -gt 0 ] && exit 1

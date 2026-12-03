@@ -17,7 +17,7 @@ for a in "$@"; do case "$a" in
 . "$SUMBER/lib/umum.sh"
 
 echo "${B}Lab Reproduksi - Pertahanan Berlapis dan Backup untuk Website Kampus${N}"
-echo "Sumber: $SUMBER  ->  dipasang ke: $LAB_TUJUAN"
+echo "Sumber: $SUMBER, dipasang ke: $LAB_TUJUAN"
 perlu_root
 cek_os
 
@@ -72,12 +72,15 @@ bash "$TOOLS/freeze.sh" siapkan >/dev/null && sukses "freeze disiapkan: /var/lib
 
 # ------------------------------------------------------------------ 2b. www-data dilarang memakai cron dan at
 judul "2b. Larang pengguna web (www-data) memasang jadwal cron/at"
+# crontab yang sudah ada diperiksa langsung dari berkas spool: setelah www-data masuk cron.deny,
+# "crontab -u www-data -l" ditolak, padahal crontab lama tetap dijalankan cron
+CRONF=/var/spool/cron/crontabs/www-data
+if [ -s "$CRONF" ] && grep -qvE '^[[:space:]]*(#|$)' "$CRONF"; then
+  cp -p "$CRONF" "/var/opt/bukti/crontab-www-data-$TS.txt"; chmod 600 "/var/opt/bukti/crontab-www-data-$TS.txt"; rm -f "$CRONF"
+  peringatan "crontab www-data ditemukan lalu dikosongkan (salinan: /var/opt/bukti/crontab-www-data-$TS.txt). Periksa isinya, ini tanda penyusupan."
+fi
 for f in /etc/cron.deny /etc/at.deny; do touch "$f"; chmod 640 "$f"; grep -qx www-data "$f" || echo www-data >> "$f"; done
 [ -f /etc/cron.allow ] && ! grep -qx www-data /etc/cron.allow && info "/etc/cron.allow ada: www-data otomatis tidak diizinkan"
-if crontab -u www-data -l >/dev/null 2>&1; then
-  crontab -u www-data -l > "/var/opt/bukti/crontab-www-data-$TS.txt" 2>/dev/null; crontab -u www-data -r
-  peringatan "crontab www-data DITEMUKAN dan dihapus (salinan: /var/opt/bukti/crontab-www-data-$TS.txt). Periksa isinya: tanda penyusupan."
-fi
 sukses "www-data tercatat di /etc/cron.deny dan /etc/at.deny"
 
 # ------------------------------------------------------------------ 3. konfigurasi dasar (tanpa rahasia)

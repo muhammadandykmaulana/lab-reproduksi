@@ -3,7 +3,7 @@
 # Pakai: sudo bash img-scan.sh /var/www/html/jurnal.kampus.ac.id/public /var/www/html/jurnal.kampus.ac.id/files
 set -uo pipefail
 [ $# -ge 1 ] || { echo "pakai: $0 DIR..."; exit 2; }
-command -v exiftool >/dev/null || { echo "apt install libimage-exiftool-perl"; exit 2; }
+command -v exiftool >/dev/null || { echo "exiftool belum terpasang: apt install libimage-exiftool-perl"; exit 2; }
 OUT=/root/img-scan-$(date +%F-%H%M).txt
 CODE='<\?php|<script|base64_decode|gzinflate|gzuncompress|str_rot13|shell_exec|passthru|\$_(GET|POST|REQUEST|COOKIE)|<!--#exec'
 n=0; bad=0
@@ -45,4 +45,5 @@ PY
     bad=$((bad+1)); { echo "$flag $f ($(stat -c '%y %U' "$f" | cut -c1-19,36-))"; [ -n "$meta" ] && echo "    $meta"; } | tee -a "$OUT"
   fi
 done < <(find "$@" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.webp' -o -iname '*.ico' \) -print0)
-echo "Selesai: $n gambar diperiksa, $bad mencurigakan. Laporan: $OUT"
+echo "Selesai: $n gambar diperiksa, $bad mencurigakan."
+[ "$bad" -gt 0 ] && echo "Daftarnya tersimpan di $OUT"

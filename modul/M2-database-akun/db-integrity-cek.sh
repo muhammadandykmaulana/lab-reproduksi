@@ -14,6 +14,10 @@
 #   /var/opt/script/known_admins.txt   satu per baris: namadb:login
 #   /var/opt/db-integrity/trusted_ips.txt   rentang IP tepercaya (CIDR), satu per baris
 # Koneksi: root lewat unix socket. Bila perlu sandi, isi /root/.my.cnf atau DB_DEFAULTS=/path/berkas.cnf
+# Database yang diperiksa (pola glob, pisahkan spasi):
+#   DBI_LEWATI  bawaan "uji_* zz_restore_test_*": salinan uji (salin-uji.py) dan sisa uji pulih tidak ikut jadwal harian
+#   DBI_HANYA   kosong = semua. Untuk skenario S2 pada salinan:
+#               DBI_HANYA="uji_*" DBI_LEWATI="" DBI_BASE=/var/opt/db-integrity-uji KNOWN_ADMINS=/dev/null db-integrity-cek.sh --rebuild
 set -uo pipefail
 export LC_ALL=C
 
@@ -21,6 +25,14 @@ export LC_ALL=C
 BASE=${DBI_BASE:-/var/opt/db-integrity}
 KNOWN=${KNOWN_ADMINS:-/var/opt/script/known_admins.txt}
 TRUSTED=${TRUSTED_IPS:-$BASE/trusted_ips.txt}
+LEWATI=${DBI_LEWATI-uji_* zz_restore_test_*}; HANYA=${DBI_HANYA:-}
+db_dipakai() {  # 0 bila database $1 ikut diperiksa
+  local p ok=1
+  set -f
+  if [ -n "$HANYA" ]; then ok=0; for p in $HANYA; do case "$1" in $p) ok=1;; esac; done; fi
+  for p in $LEWATI; do case "$1" in $p) ok=0;; esac; done
+  set +f; [ "$ok" = 1 ]
+}
 MODE=check; DAYS=1
 for a in "$@"; do
   case "$a" in
@@ -74,6 +86,7 @@ q0 "SELECT table_schema, table_name FROM information_schema.tables
     WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys')" > "$NOW/tables"
 apps=()   # baris: db|jenis|prefiks
 while read -r db; do
+  db_dipakai "$db" || continue
   t=$(awk -v d="$db" '$1==d{print $2}' "$NOW/tables")
   for p in $(echo "$t" | sed -n 's/^\(.*\)usermeta$/\1/p'); do
     echo "$t" | grep -qx "${p}users" && echo "$t" | grep -qx "${p}options" && apps+=("$db|wp|$p")
@@ -141,9 +154,9 @@ if [ "$MODE" != check ]; then
     while IFS=$'\t' read -r login ip; do [ -n "$ip" ] && printf '%s\t%s\n' "$login" "$(prefix "$ip")"; done < "$f" | sort -u > "$BASE/$(basename "$f").prefix"
     chmod 600 "$BASE/$(basename "$f").prefix"
   done
-  echo "[ OK ] baseline database ${MODE}: ${#apps[@]} aplikasi -> $BASE"; exit 0
+  echo "[ OK ] baseline database disimpan ($MODE): ${#apps[@]} aplikasi di $BASE"; exit 0
 fi
-ls "$BASE"/*.admins >/dev/null 2>&1 || { echo "[FAIL] baseline database belum ada. Jalankan: $0 --rebuild saat situs bersih."; exit 1; }
+ls "$BASE"/*.admins >/dev/null 2>&1 || { echo "[FAIL] baseline database belum ada. Buat saat situs bersih: $0 --rebuild"; exit 1; }
 
 echo "== db-integrity-cek $(hostname) $(date '+%F %T') | ${#apps[@]} aplikasi | konten: $([ "$DAYS" = 0 ] && echo seluruhnya || echo "$DAYS hari terakhir") =="
 for a in "${apps[@]}"; do
@@ -151,30 +164,30 @@ for a in "${apps[@]}"; do
   echo "-- $db ($kind${p:+, prefiks $p})"
   berubah=""   # login yang surel/sandinya berubah (dipakai menaikkan sesi IP baru jadi FAIL)
   if [ ! -f "$BASE/$key.admins" ]; then
-    warn "$db: aplikasi baru, belum ada di baseline (jalankan --accept bila sah)"
+    warn "$db: database ini belum ada di baseline. Bila memang sah, terima dengan --accept"
   else
     # 1. akun admin dibanding baseline
     join -t $'\t' -a1 -a2 -e '-' -o 0,1.2,1.3,2.2,2.3 <(sort "$BASE/$key.admins") <(sort "$NOW/$key.admins") > "$NOW/j"
     while IFS=$'\t' read -r login e0 h0 e1 h1; do
-      if [ "$e0" = "-" ] && [ "$h0" = "-" ]; then fail "$db: ADMIN BARU '$login' <$e1> (tidak ada di baseline)"
-      elif [ "$e1" = "-" ] && [ "$h1" = "-" ]; then fail "$db: admin '$login' HILANG dari daftar admin"
+      if [ "$e0" = "-" ] && [ "$h0" = "-" ]; then fail "$db: admin baru '$login' <$e1>, tidak ada di baseline"
+      elif [ "$e1" = "-" ] && [ "$h1" = "-" ]; then fail "$db: admin '$login' hilang dari daftar admin"
       else
-        [ "$e0" != "$e1" ] && { fail "$db: SUREL admin '$login' berubah: $e0 -> $e1"; berubah+=" $login "; }
-        [ "$h0" != "$h1" ] && { fail "$db: PASSWORD admin '$login' berubah sejak baseline"; berubah+=" $login "; }
+        [ "$e0" != "$e1" ] && { fail "$db: surel admin '$login' berubah dari $e0 menjadi $e1"; berubah+=" $login "; }
+        [ "$h0" != "$h1" ] && { fail "$db: kata sandi admin '$login' berubah sejak baseline"; berubah+=" $login "; }
       fi
     done < "$NOW/j"
     if [ "$kind" = wp ]; then
       while IFS=$'\t' read -r n v0 v1; do
         [ "$v0" = "$v1" ] && continue
-        warn "$db: opsi WordPress '$n' berubah: ${v0:0:60} -> ${v1:0:60}"
+        warn "$db: opsi WordPress '$n' berubah dari ${v0:0:60} menjadi ${v1:0:60}"
       done < <(join -t $'\t' -a1 -a2 -e '-' -o 0,1.2,2.2 <(sort "$BASE/$key.opts") <(sort "$NOW/$key.opts"))
-      grep -qxF "$(printf 'default_role\tadministrator')" "$NOW/$key.opts" && fail "$db: default_role = administrator (pendaftar baru otomatis jadi admin)"
+      grep -qxF "$(printf 'default_role\tadministrator')" "$NOW/$key.opts" && fail "$db: default_role berisi administrator, jadi setiap pendaftar baru langsung menjadi admin"
     fi
   fi
   # 2. admin yang tidak ada di known_admins.txt
   if [ -s "$KNOWN" ]; then
     while IFS=$'\t' read -r login _ _; do
-      grep -qxF "$db:$login" "$KNOWN" || fail "$db: admin '$login' tidak terdaftar di $(basename "$KNOWN")"
+      grep -qxF "$db:$login" "$KNOWN" || fail "$db: admin '$login' belum tercatat di $(basename "$KNOWN")"
     done < "$NOW/$key.admins"
   fi
   # 3. sesi admin dari IP baru
@@ -183,8 +196,8 @@ for a in "${apps[@]}"; do
     pf=$(prefix "$ip")
     grep -qxF "$(printf '%s\t%s' "$login" "$pf")" "$BASE/$key.ips.prefix" 2>/dev/null && continue
     trusted "$ip" && continue
-    case "$berubah" in *" $login "*) fail "$db: sesi admin '$login' dari IP BARU $ip ($pf) DAN surel/sandinya berubah";;
-                     *) warn "$db: sesi admin '$login' dari IP baru $ip ($pf)";; esac
+    case "$berubah" in *" $login "*) fail "$db: admin '$login' masuk dari IP baru $ip ($pf), padahal surel atau sandinya juga berubah";;
+                     *) warn "$db: admin '$login' masuk dari IP baru $ip ($pf)";; esac
   done < "$NOW/$key.ips"
   # 4. akun penanda serangan
   case "$kind" in
@@ -192,20 +205,20 @@ for a in "${apps[@]}"; do
     slims) q "$db" "SELECT username, IFNULL(email,'') FROM user WHERE email LIKE '%.internal' OR username LIKE 'wpsvc%' OR username LIKE 'svc\\_%'";;
     eprints) q "$db" "SELECT username, IFNULL(email,'') FROM user WHERE email LIKE '%.internal' OR username LIKE 'wpsvc%' OR username LIKE 'svc\\_%'";;
     ojs) q "$db" "SELECT username, email FROM users WHERE email LIKE '%.internal'";;
-  esac | while IFS=$'\t' read -r login em; do [ -n "$login" ] && echo "[FAIL] $db: AKUN PENANDA SERANGAN '$login' <$em>"; done | tee -a "$NOW/fail4"
+  esac | while IFS=$'\t' read -r login em; do [ -n "$login" ] && echo "[FAIL] $db: akun berciri serangan '$login' <$em>"; done | tee -a "$NOW/fail4"
   # 5. konten judi / injeksi JavaScript
   case "$kind" in
     wp)
       w=""; [ -n "$TGL" ] && w="AND post_modified >= NOW() - INTERVAL $TGL DAY"
       q "$db" "SELECT ID, post_type, LEFT(REPLACE(post_title,'\t',' '),60) FROM \`${p}posts\`
                WHERE post_status IN ('publish','draft','private','future') $w AND (post_content REGEXP '$POLA' OR post_title REGEXP '$POLA')
-               LIMIT 20" | while IFS=$'\t' read -r id t ti; do echo "[FAIL] $db: KONTEN JUDI/INJEKSI pada $t #$id \"$ti\""; done | tee -a "$NOW/fail5"
+               LIMIT 20" | while IFS=$'\t' read -r id t ti; do echo "[FAIL] $db: konten judi/injeksi di $t #$id \"$ti\""; done | tee -a "$NOW/fail5"
       q "$db" "SELECT option_name FROM \`${p}options\` WHERE option_name NOT LIKE '\\_%transient%' AND option_value REGEXP '$POLA' LIMIT 20" \
         | while read -r n; do echo "[WARN] $db: opsi '$n' memuat pola judi/injeksi"; done | tee -a "$NOW/warn5";;
     slims)
       w=""; [ -n "$TGL" ] && w="AND last_update >= NOW() - INTERVAL $TGL DAY"
       q "$db" "SELECT biblio_id, LEFT(title,60) FROM biblio WHERE (title REGEXP '$POLA' OR IFNULL(notes,'') REGEXP '$POLA') $w LIMIT 20" \
-        | while IFS=$'\t' read -r id ti; do echo "[FAIL] $db: KONTEN JUDI pada biblio #$id \"$ti\""; done | tee -a "$NOW/fail5";;
+        | while IFS=$'\t' read -r id ti; do echo "[FAIL] $db: konten judi di biblio #$id \"$ti\""; done | tee -a "$NOW/fail5";;
   esac
 done
 NF=$((NF + $(cat "$NOW"/fail4 "$NOW"/fail5 2>/dev/null | grep -c '^\[FAIL\]')))
@@ -213,19 +226,20 @@ NW=$((NW + $(cat "$NOW"/warn5 2>/dev/null | grep -c '^\[WARN\]')))
 
 # 6. akun dan hak MariaDB
 echo "-- MariaDB"
+# User kosong (akun anonim) ditandai '-' di SQL: "IFS=tab read" membuang kolom kosong di depan
 while IFS=$'\t' read -r u h; do
-  if [ -z "$u" ]; then fail "akun MariaDB ANONIM di host '$h'"; else fail "akun MariaDB '$u'@'%' (boleh masuk dari mana saja)"; fi
-done < <(q0 "SELECT User, Host FROM mysql.user WHERE Host='%' OR User=''")
+  if [ "$u" = "-" ]; then fail "akun MariaDB anonim (tanpa nama) di host '$h'"; else fail "akun MariaDB '$u'@'%' bisa masuk dari mana saja"; fi
+done < <(q0 "SELECT IF(User='','-',User), Host FROM mysql.user WHERE Host='%' OR User=''")
 while IFS=$'\t' read -r u h f s; do
-  warn "akun MariaDB '$u'@'$h' punya hak $( [ "$f" = Y ] && echo -n 'FILE ')$( [ "$s" = Y ] && echo -n 'SUPER')"
+  warn "akun MariaDB '$u'@'$h' punya hak $( [ "$f" = Y ] && echo -n 'FILE ')$( [ "$s" = Y ] && echo -n 'SUPER') (cabut dengan L4-hardening-db.sh)"
 done < <(q0 "SELECT User, Host, File_priv, Super_priv FROM mysql.user WHERE (File_priv='Y' OR Super_priv='Y')
              AND User NOT IN ('root','mariadb.sys','mysql','debian-sys-maint')")
-while IFS=$'\t' read -r u n; do warn "akun MariaDB '$u' menjangkau $n database (sebaiknya satu akun satu database)"; done \
+while IFS=$'\t' read -r u n; do warn "akun MariaDB '$u' bisa membuka $n database, sebaiknya satu akun untuk satu database"; done \
   < <(q0 "SELECT User, COUNT(DISTINCT Db) FROM mysql.db WHERE User NOT IN ('root','mariadb.sys') GROUP BY User HAVING COUNT(DISTINCT Db) > 3")
-for d in $(q0 "SHOW DATABASES" | grep -ixE 'dvwa|test|demo|testing|wordpress_test'); do warn "database sisa '$d' masih ada (hapus bila tidak dipakai)"; done
+for d in $(q0 "SHOW DATABASES" | grep -ixE 'dvwa|test|demo|testing|wordpress_test'); do warn "database sisa '$d' masih ada, hapus bila tidak dipakai"; done
 
 echo
 echo "Ringkasan: FAIL=$NF WARN=$NW | baseline: $BASE"
 [ "$NF" -eq 0 ] && [ "$NW" -eq 0 ] && ok "tidak ada temuan"
-[ "$NF" -gt 0 ] && echo "Tindak lanjut: periksa akun di atas, lalu kumpulkan bukti: kumpulkan-bukti.sh --auto. Terima perubahan sah dengan --accept."
+[ "$NF" -gt 0 ] && echo "Langkah berikutnya: periksa akun di atas dan simpan bukti (kumpulkan-bukti.sh --auto). Perubahan yang sah diterima dengan --accept."
 exit $([ "$NF" -gt 0 ] && echo 1 || echo 0)

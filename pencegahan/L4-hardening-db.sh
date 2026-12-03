@@ -74,8 +74,8 @@ tampil() {
       lewati)   echo "   rencana    : DILEWATI - tidak punya hak per-DB dan tidak ada DB bernama sama; tentukan manual";;
     esac
     case "$g" in *"@'localhost'"|*"@'127.0.0.1'"|*"@'::1'") ;;
-      *) echo "   catatan    : host remote; sejak bind 127.0.0.1 akun ini tidak bisa dipakai -> kandidat kunci";; esac
-    case "$where" in *"TIDAK DITEMUKAN"*) echo "   catatan    : nama akun tidak ditemukan di konfigurasi -> kandidat kunci (kunci dulu, jangan langsung hapus)";; esac
+      *) echo "   catatan    : host remote; sejak bind 127.0.0.1 akun ini tidak bisa dipakai, jadi calon dikunci";; esac
+    case "$where" in *"TIDAK DITEMUKAN"*) echo "   catatan    : nama akun tidak ditemukan di konfigurasi, jadi calon dikunci (kunci dulu, jangan langsung dihapus)";; esac
   done < "$DIR/rencana.tsv"
   echo; echo "== Pemeriksaan umum =="
   echo "   bind_address : $(q 'SELECT @@bind_address')"

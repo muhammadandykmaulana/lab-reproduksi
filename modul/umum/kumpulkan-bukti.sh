@@ -49,7 +49,7 @@ if [ $DARI_M1 -eq 1 ]; then
   n0=${#TARGETS[@]}
   while IFS= read -r f; do TARGETS+=("$f"); done < <(
     cat "$M1_LOG_DIR"/web-integrity-"$(date +%F)".log "$M1_LOG_DIR"/web-integrity-"$(date -d yesterday +%F)".log 2>/dev/null \
-      | sed -nE 's#^(\[FAIL\] )?(IOC|PHP DI DALAM GAMBAR|PHP DI FOLDER DATA|EKSTENSI GANDA|PLUGIN/MU-PLUGIN BARU): (/[^ ]+).*#\3#p' \
+      | sed -nE 's#^(\[FAIL\] )?(IOC|PHP DI DALAM GAMBAR|PHP DI FOLDER DATA|EKSTENSI GANDA|PLUGIN/MU-PLUGIN BARU|WEBSHELL-HEUR|PHP BARU DI AKAR): (/[^ ]+).*#\3#p' \
       | sort -u)
   echo "    $(( ${#TARGETS[@]} - n0 )) berkas dari laporan M1"
 fi
@@ -81,7 +81,7 @@ for src in "${TARGETS[@]}"; do
     [ ${#isi[@]} -gt 0 ] && simpan --label "dir:${src#$SRC_ROOT/}" -- "${isi[@]}" > /dev/null
   else
     simpan -- "$src" > /dev/null
-  fi && { ok=$((ok+1)); echo "[OK] $src"; } || { skip=$((skip+1)); echo "[SKIP] $src (ditolak simpan-bukti.py)"; }
+  fi && { ok=$((ok+1)); echo "[ OK ] $src"; } || { skip=$((skip+1)); echo "[SKIP] $src (ditolak simpan-bukti.py)"; }
 done
 
 # ---- bukti database: akun palsu (susupan) dan admin baru (hanya SELECT) ----
@@ -94,12 +94,12 @@ if command -v mariadb >/dev/null; then
       mariadb -N -e "SELECT ID,user_login,user_email,user_registered FROM \`$db\`.\`$t\` WHERE user_email LIKE '%.internal' OR user_login LIKE 'wpsvc%' OR user_login LIKE 'svc\\_%' OR user_registered >= '$SEJAK'" 2>/dev/null
     done
   done > "$TMP"
-  [ -s "$TMP" ] && /usr/bin/python3 -I "$BUKTI" simpan-stdin --kasus "$KASUS" --label "db-akun-sejak-$SEJAK" < "$TMP" > /dev/null && echo "[OK] bukti akun database"
+  [ -s "$TMP" ] && /usr/bin/python3 -I "$BUKTI" simpan-stdin --kasus "$KASUS" --label "db-akun-sejak-$SEJAK" < "$TMP" > /dev/null && echo "[ OK ] bukti akun database"
 fi
 
 # ---- potongan log akses yang cocok pola serangan (paling banyak 200 MB) ----
 zgrep -hE 'security-headers-manager|[?&]c=(id|whoami|echo)|GH_R0_EXEC|wpsvc_|/shell_[0-9]+\.php|blank\.php\?c=' /var/log/nginx/*access.log* 2>/dev/null \
   | head -c $((200*1024*1024)) > "$TMP"
-[ -s "$TMP" ] && /usr/bin/python3 -I "$BUKTI" simpan-stdin --kasus "$KASUS" --label "log-ioc-nginx" < "$TMP" > /dev/null && echo "[OK] potongan log yang cocok pola serangan"
+[ -s "$TMP" ] && /usr/bin/python3 -I "$BUKTI" simpan-stdin --kasus "$KASUS" --label "log-ioc-nginx" < "$TMP" > /dev/null && echo "[ OK ] potongan log yang cocok pola serangan"
 
-echo "Selesai. OK=$ok SKIP=$skip  Kasus: $BUKTI_DIR/$KASUS (MANIFEST.tsv)"
+echo "Selesai: $ok berkas disimpan, $skip dilewati. Daftar bukti: $BUKTI_DIR/$KASUS/MANIFEST.tsv"

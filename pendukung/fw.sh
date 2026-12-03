@@ -11,15 +11,13 @@ send_telegram_alert() {
     return 0
 }
 
-# Fungsi untuk memeriksa iptables kosong
+# iptables dianggap kosong bila tabel filter tidak punya satu aturan pun (baris kosong dan judul diabaikan)
 check_iptables() {
-    iptables_status=$(iptables -L -n | grep -v "Chain" | grep -v "target")
-    if [ -z "$iptables_status" ]; then
-        return 0  # kosong
-    else
-        return 1  # tidak kosong
-    fi
+    [ -z "$(iptables -S 2>/dev/null | grep -v '^-P ')" ]
 }
+
+# rantai fail2ban (f2b-*) dan Docker yang sedang ada; iptables-restore menghapus rantai yang tidak ada di conf
+rantai_aktif() { iptables-save 2>/dev/null | awk '/^\*/{t=substr($1,2)} /^:(f2b-|DOCKER)/{print t"/"substr($1,2)}' | sort -u; }
 
 # Izinkan container Docker (supabase_default) keluar ke SMTP 465/587.
 # Dipasang ulang setelah restore karena iptables-restore menghapus aturan ini.
@@ -51,11 +49,12 @@ update_conf_docker_smtp() {
     mv "$IPTABLES_CONF.new" "$IPTABLES_CONF"
   else
     rm -f "$IPTABLES_CONF.new"
-    echo "WARN: conf tidak diubah (validasi gagal)" >&2
+    echo "[WARN] aturan SMTP Docker tidak ditambahkan ke $IPTABLES_CONF (hasilnya tidak lolos iptables-restore --test)" >&2
   fi
 }
 
 ensure_docker_smtp() {
+  [ -n "$DOCKER_SUBNET" ] || return 0
   update_conf_docker_smtp
   iptables -C FORWARD -s "$DOCKER_SUBNET" -p tcp -m multiport --dports 587,465 -j ACCEPT 2>/dev/null \
     || iptables -I FORWARD 1 -s "$DOCKER_SUBNET" -p tcp -m multiport --dports 587,465 -j ACCEPT
@@ -77,20 +76,67 @@ ensure_bodyguard_ipset() {
     || ip6tables -I INPUT 1 -m set --match-set bodyguard_v6 src -j DROP
 }
 
-# Fungsi untuk merestore iptables
+# Aturan dari conf (format iptables-save) yang tidak ada lagi di iptables yang berjalan, diberi awalan nama tabel.
+# Conf dibaca lewat namespace jaringan sementara supaya penulisannya sama persis dengan iptables-save
+# (mis. "--dport 80" menjadi "-m tcp --dport 80"); bila tidak bisa, isi conf dipakai apa adanya.
+conf_baku() {
+    unshare -n sh -c 'iptables-restore < "$1" && iptables-save' _ "$IPTABLES_CONF" 2>/dev/null || cat "$IPTABLES_CONF"
+}
+aturan_hilang() {
+    comm -23 <(conf_baku | awk '/^\*/{t=substr($1,2)} /^-A /{print t" "$0}' | sort -u) \
+             <(iptables-save 2>/dev/null | awk '/^\*/{t=substr($1,2)} /^-A /{print t" "$0}' | sort -u)
+}
+
+# Rantai fail2ban (f2b-*) beserta isinya dan lompatan ke rantai itu, dalam format iptables-restore.
+# iptables-restore menghapus rantai yang tidak ada di conf, jadi IP yang sedang diblokir fail2ban ikut lepas.
+simpan_f2b() {
+    iptables-save -t filter 2>/dev/null | awk '
+        /^:f2b-/ {print; next}
+        /^-A f2b-/ {print; next}
+        /^-A [A-Z]+ .*-j f2b-/ {r[++n]=$0}
+        END {for (k=n; k>=1; k--) {sub(/^-A [A-Z]+/, "& 1", r[k]); sub(/^-A/, "-I", r[k]); print r[k]}}'
+}
+pasang_f2b() {  # $1 = hasil simpan_f2b sebelum restore
+    [ -n "$1" ] || return 0
+    local c
+    for c in $(echo "$1" | sed -nE 's/^:(f2b-[^ ]+) .*/\1/p'); do
+        iptables -n -L "$c" >/dev/null 2>&1 && continue      # rantai ini memang ada di conf, biarkan
+        { echo "*filter"; echo "$1" | grep -E "^:$c |^-A $c |^-I [A-Z]+ 1 .*-j $c( |\$)"; echo "COMMIT"; } \
+            | iptables-restore --noflush && echo "[ OK ] blokiran fail2ban $c dipasang lagi ($(echo "$1" | grep -c "^-A $c -s ") IP)"
+    done
+}
+
+# Pulihkan iptables dari conf bila ada aturan conf yang hilang (atau selalu, bila FW_SELALU_RESTORE=1).
+# Bila gagal, skrip TIDAK berhenti supaya aturan Bodyguard dan Docker tetap dipasang.
 restore_iptables() {
-    if [ -f "$IPTABLES_CONF" ]; then
-        echo "iptables kosong / tidak sesuai, mencoba merestore konfigurasi dari: $IPTABLES_CONF"
-        iptables-restore < "$IPTABLES_CONF"
-        if [ $? -eq 0 ]; then
-            echo "Berhasil merestore iptables."
-        else
-            echo "Gagal merestore iptables. Periksa file konfigurasi."
-            exit 1
-        fi
+    if [ ! -f "$IPTABLES_CONF" ]; then
+        echo "[FAIL] berkas aturan $IPTABLES_CONF tidak ada, iptables tidak dipulihkan"
+        RESTORE_GAGAL=1; return 1
+    fi
+    local n f2b sebelum sesudah hilang
+    n=$(aturan_hilang | grep -c .)
+    if [ "$n" -eq 0 ] && [ "${FW_SELALU_RESTORE:-0}" != 1 ]; then
+        echo "[ OK ] semua aturan di $IPTABLES_CONF masih terpasang, tidak perlu dipulihkan"
+        return 0
+    fi
+    if [ "$n" -gt 0 ]; then
+        echo "[WARN] $n aturan dari $IPTABLES_CONF tidak terpasang, iptables dipulihkan"
+        send_telegram_alert "⚠️ fw.sh di $(hostname): $n aturan firewall hilang (server baru reboot atau ada yang mengubah iptables). Aturan sudah dipulihkan dari $IPTABLES_CONF."
+    fi
+    f2b=$(simpan_f2b); sebelum=$(rantai_aktif)
+    if iptables-restore < "$IPTABLES_CONF"; then
+        echo "[ OK ] iptables dipulihkan dari $IPTABLES_CONF"
     else
-        echo "File konfigurasi tidak ditemukan: $IPTABLES_CONF"
-        exit 1
+        echo "[FAIL] iptables-restore gagal, periksa isi $IPTABLES_CONF"
+        RESTORE_GAGAL=1; return 1
+    fi
+    pasang_f2b "$f2b"
+    sesudah=$(rantai_aktif)
+    hilang=$(comm -23 <(echo "$sebelum") <(echo "$sesudah") | grep DOCKER | tr '\n' ' ')
+    if [ -n "$hilang" ]; then
+        echo "[WARN] rantai Docker ikut terhapus oleh restore: $hilang"
+        echo "       jaringan container bisa terganggu sampai 'systemctl restart docker'"
+        send_telegram_alert "⚠️ fw.sh di $(hostname): rantai Docker ($hilang) terhapus saat iptables dipulihkan. Cek container, bila perlu systemctl restart docker."
     fi
 }
 
@@ -98,34 +144,31 @@ restore_iptables() {
 check_fail2ban() {
     systemctl is-active --quiet fail2ban
     if [ $? -ne 0 ]; then
-        echo "fail2ban tidak aktif. Mencoba restart service..."
+        echo "[WARN] fail2ban tidak berjalan, mencoba restart"
         systemctl restart fail2ban
         sleep 5
         systemctl is-active --quiet fail2ban
         if [ $? -ne 0 ]; then
-            echo "Gagal merestart fail2ban. Mengirim notifikasi Telegram..."
-            send_telegram_alert "🚨 ALERT: fail2ban mati dan gagal direstart di server $(hostname). Harap segera cek server VPS!"
+            echo "[FAIL] fail2ban mati dan tidak mau jalan lagi setelah direstart"
+            send_telegram_alert "🚨 fail2ban di $(hostname) mati dan gagal direstart. Cek: systemctl status fail2ban"
         else
-            echo "fail2ban berhasil direstart."
+            echo "[ OK ] fail2ban tadi mati, sudah direstart"
         fi
     else
-        echo "fail2ban aktif dan berjalan normal."
+        echo "[ OK ] fail2ban berjalan"
     fi
 }
 
-# Main Program
-echo "Memeriksa iptables..."
+# Program utama
+RESTORE_GAGAL=0
 if check_iptables; then
-    restore_iptables
-else
-    echo "iptables sudah diatur. Tidak perlu merestore konfigurasi."
+    echo "[INFO] iptables kosong"
 fi
-
-echo "Memeriksa status fail2ban..."
 check_fail2ban
-echo "sisipkan ke conf (kalau belum ada)"
-ensure_docker_smtp   # sisipkan ke conf (kalau belum ada)
-echo "Merestore iptables setiap kali script dijalankan... ORA URUS"
+ensure_docker_smtp     # sisipkan aturan SMTP Docker ke conf (kalau belum ada)
+# Dulu conf dipulihkan setiap kali (tiap 45 menit) dan itu ikut melepas semua IP yang diblokir fail2ban.
+# Sekarang hanya bila ada aturan conf yang hilang; perilaku lama tetap bisa dipakai dengan FW_SELALU_RESTORE=1.
 restore_iptables
 ensure_docker_smtp
 ensure_bodyguard_ipset
+exit $RESTORE_GAGAL

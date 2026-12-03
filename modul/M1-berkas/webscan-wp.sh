@@ -22,7 +22,10 @@ IOC_RE='0xNix Encrypted Code|SPLIT&ENCRYPTed|yoibre\.com|aHR0cHM6Ly95b2li|hash_e
 echo "=== webscan-wp $(date '+%F %T') path=$PATH_SCAN ${DAYS:+hari=$DAYS} ==="
 
 echo; echo "-- 1) Akun palsu / admin baru di database"
+WI_DB_LEWATI=${WI_DB_LEWATI-uji_* zz_restore_test_*}     # salinan uji tidak ikut (akun ujinya bukan serangan)
 for db in $(mariadb -N -e "SHOW DATABASES" 2>/dev/null | grep -vE '^(information_schema|performance_schema|mysql|sys)$'); do
+  lewat=""; set -f; for pola in $WI_DB_LEWATI; do case "$db" in $pola) lewat=1;; esac; done; set +f
+  [ -n "$lewat" ] && continue
   for t in $(mariadb -N -e "SELECT table_name FROM information_schema.columns WHERE table_schema='$db' AND column_name='user_login' AND table_name LIKE '%users'" 2>/dev/null); do
     pre=${t%users}
     mariadb -N -e "SELECT CONCAT('  SUSPECT $db.$t: ',u.ID,' ',u.user_login,' ',u.user_email,' ',u.user_registered)
@@ -32,7 +35,7 @@ for db in $(mariadb -N -e "SHOW DATABASES" 2>/dev/null | grep -vE '^(information
     mariadb -N -e "SELECT CONCAT('  ADMIN $db: ',u.user_login,' <',u.user_email,'> ',u.user_registered)
       FROM \`$db\`.\`$t\` u JOIN \`$db\`.\`${pre}usermeta\` m ON m.user_id=u.ID
       WHERE m.meta_key='${pre}capabilities' AND m.meta_value LIKE '%administrator%'" 2>/dev/null \
-      | while read -r line; do
+      | while IFS= read -r line; do      # IFS= : spasi di awal baris ("  ADMIN") dipakai notify-run untuk mengenali temuan
           login=$(echo "$line" | awk '{print $3}')
           if [ -f "$KNOWN_ADMINS_FILE" ] && grep -qx "$db:$login" "$KNOWN_ADMINS_FILE"; then continue; fi
           echo "$line"
@@ -42,10 +45,10 @@ done
 
 echo; echo "-- 2) Plugin samaran"
 find "$PATH_SCAN" -maxdepth 6 -type d -path '*/wp-content/plugins/*' -regextype posix-extended -regex '.*/plugins/[a-z0-9-]+-[0-9a-f]{6}$' 2>/dev/null | sed 's/^/  NAMA-ACAK-HEX: /'
-for pd in $(find "$PATH_SCAN" -maxdepth 4 -type d -path '*/wp-content/plugins/*' 2>/dev/null); do
+while IFS= read -r -d '' pd; do        # aman untuk nama folder berspasi
   n=$(find "$pd" -type f -name '*.php' 2>/dev/null | head -4 | wc -l)
   [ "$n" -eq 1 ] && echo "  PLUGIN-1-FILE-PHP: $pd"
-done | head -60
+done < <(find "$PATH_SCAN" -maxdepth 4 -type d -path '*/wp-content/plugins/*' -print0 2>/dev/null) | head -60
 # plugin yang headernya mengaku "WordPress.org Community" / author generik
 grep -rlE '^\s*\*?\s*Author:\s*WordPress\.org Community' "$PATH_SCAN" --include=*.php 2>/dev/null | grep '/wp-content/plugins/' | sed 's/^/  AUTHOR-PALSU: /'
 
@@ -56,15 +59,14 @@ find "$PATH_SCAN" -xdev -type f \( -iname '*.php' -o -iname '*.phtml' -o -iname 
 echo; echo "-- 4) PHP di uploads/cache/images, mu-plugins, error_log core"
 find "$PATH_SCAN" -type f \( -iname '*.php' -o -iname '*.phtml' -o -iname '*.phar' -o -iname '*.php[0-9]' \) \
   \( -path '*/uploads/*' -o -path '*/images/*' -o -path '*/cache/*' -o -path '*/upgrade/*' -o -path '*/fonts/*' -o -path '*/languages/*' -o -path '*/files/*' -o -path '*/public/*' \) "${TIME[@]}" 2>/dev/null \
-  | grep -vE '/(index\.php)$|\.l10n\.php$' | sed 's/^/  PHP-DI-FOLDER-DATA: /' | head -100
+  | grep -vE '/(index\.php)$|\.l10n\.php$|/wp-content/(plugins|themes)/|/vendor/|/lib/pkp/|/cache/t_compile/|/cache/fc-|/bootstrap/cache/|/classes/migration/upgrade/' \
+  | sed 's/^/  PHP-DI-FOLDER-DATA: /' | head -100    # pengecualian sama dengan M1: kode bawaan OJS/PKP, cache Smarty, plugin/tema
 find "$PATH_SCAN" -maxdepth 4 -type d -name mu-plugins -path '*/wp-content/*' -exec find {} -maxdepth 1 -type f -name '*.php' \; 2>/dev/null | sed 's/^/  MU-PLUGIN: /'
 find "$PATH_SCAN" -type f -name error_log \( -path '*/wp-admin/*' -o -path '*/wp-includes/*' \) 2>/dev/null | sed 's/^/  ERROR_LOG-CORE: /'
 find "$PATH_SCAN" -maxdepth 3 -type f \( -name '.user.ini' -o -name '.htaccess' \) "${TIME[@]}" 2>/dev/null | xargs -r grep -lE 'auto_prepend_file|auto_append_file|AddHandler|SetHandler' 2>/dev/null | sed 's/^/  PREPEND-HANDLER: /'
 
 echo; echo "-- 5) Izin"
-for cfg in $(find "$PATH_SCAN" -maxdepth 2 -name wp-config.php 2>/dev/null); do
-  stat -c '  WP-CONFIG %a %U:%G %n' "$cfg"
-done | awk '{ if ($3 !~ /^(600|640|400|440)$/) print "  [LONGGAR]" $0; else print $0 }'
+find "$PATH_SCAN" -maxdepth 2 -name wp-config.php -exec stat -c '  WP-CONFIG %a %U:%G %n' {} + 2>/dev/null | awk '{ if ($3 !~ /^(600|640|400|440)$/) print "  [LONGGAR]" $0; else print $0 }'
 find "$PATH_SCAN" -maxdepth 2 -type d -user www-data ! -path '*/wp-content*' 2>/dev/null | sed 's/^/  DIR-DITULIS-WWWDATA: /' | head -40
 find "$PATH_SCAN" -maxdepth 3 -type f -perm -o+w 2>/dev/null | sed 's/^/  WORLD-WRITABLE: /' | head -40
 

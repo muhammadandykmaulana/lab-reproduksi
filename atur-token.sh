@@ -25,7 +25,7 @@ telegram() {
   judul "Telegram (bot notifikasi)"
   cat <<'EOF'
 Cara membuat bot dan mendapatkan token:
-  1. Di Telegram, buka @BotFather -> kirim /newbot -> beri nama -> salin token (bentuk 123456789:AAH...).
+  1. Di Telegram, buka @BotFather, kirim /newbot, beri nama, lalu salin token (bentuk 123456789:AAH...).
   2. Buat grup "SOC Kampus", undang bot itu, lalu kirim satu pesan apa saja di grup (mis. "halo bot").
   3. Chat id grup akan dicari otomatis lewat:  https://api.telegram.org/bot<TOKEN>/getUpdates
      (bisa juga dibuka manual di browser; cari "chat":{"id":-100...}. Chat id grup selalu diawali tanda minus.)
@@ -132,7 +132,7 @@ persetujuan() {
   judul "Bot persetujuan (tombol Setujui/Tolak)"
   echo "Pakai bot KEDUA dari @BotFather. Bot ini hanya dibaca oleh layanan persetujuan SOC-IR (gatekeeper), satu-satunya"
   echo "tempat persetujuan T2 untuk semua modul. Bot notifikasi tetap dipakai notify-run.sh dan bot SOC cf-guard."
-  echo "ID Telegram Anda (approver) bisa dilihat dengan mengirim pesan ke bot itu lalu membuka .../bot<TOKEN>/getUpdates -> \"from\":{\"id\":...}."
+  echo "ID Telegram Anda (approver) bisa dilihat dengan mengirim pesan ke bot itu lalu membuka .../bot<TOKEN>/getUpdates, lalu lihat bagian \"from\":{\"id\":...}."
   local tok idp
   tanya tok "Token bot persetujuan" "" 1
   [ -n "$tok" ] || { peringatan "dilewati. Isi nanti: sudo bash $0 persetujuan"; status_set PERSETUJUAN belum; return 0; }
@@ -172,11 +172,22 @@ cek() {
   else peringatan "Cloudflare: token belum diisi (cf-guard.py belum bisa dipakai; lapisan lain tetap jalan)"; fi
 }
 
+# layanan yang membaca token sekali saat mulai: setelah token diganti harus di-restart supaya token baru dipakai
+restart_pembaca_token() {
+  local u
+  for u in cf-guard-poll.service bodyguard-gatekeeper.service lab-cek-disk.service; do
+    systemctl is-active --quiet "$u" 2>/dev/null || continue
+    systemctl restart "$u" 2>/dev/null && sukses "$u di-restart supaya token baru langsung dipakai" \
+      || peringatan "$u gagal di-restart, jalankan manual: systemctl restart $u"
+  done
+}
+trap restart_pembaca_token EXIT
+
 case "${1:-menu}" in
-  telegram) telegram;; cloudflare) cloudflare;; persetujuan) persetujuan;; cek) cek;;
+  telegram) telegram;; cloudflare) cloudflare;; persetujuan) persetujuan;; cek) trap - EXIT; cek;;
   semua) telegram; if ya_tidak "Atur Cloudflare sekarang (bisa nanti)?" n; then cloudflare; else status_set CLOUDFLARE "$(status_get CLOUDFLARE | grep . || echo belum)"; info "Cloudflare dilewati"; fi
          if ya_tidak "Atur bot persetujuan sekarang (bisa nanti)?" n; then persetujuan; fi;;
   menu) echo "1) Telegram  2) Cloudflare  3) Bot persetujuan  4) Cek token"; read -r -t "$BATAS_TANYA" -p "Pilih: " p || p=""
         case "$p" in 1) telegram;; 2) cloudflare;; 3) persetujuan;; 4) cek;; *) echo "tidak ada pilihan";; esac;;
-  *) sed -n '2,12p' "$0"; exit 2;;
+  *) trap - EXIT; sed -n '2,12p' "$0"; exit 2;;
 esac

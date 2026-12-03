@@ -13,6 +13,8 @@ Pakai (root):
   python3 salin-uji.py baseline            simpan snapshot BERSIH situs uji (untuk 'reset'). Ulangi untuk memperbarui baseline
   python3 salin-uji.py reset               kembalikan situs uji ke baseline: berkas asing (malware uji) dihapus, database dipulihkan
   python3 salin-uji.py reset --hanya uji-jurnal.stai-ali.ac.id
+  python3 salin-uji.py alamat              WordPress salinan yang SUDAH ADA: ganti alamat situs asli -> domain uji di database
+                                           dan CSS/JS uploads (tanpa menarik ulang dari produksi). Lalu ulangi 'baseline'
   python3 salin-uji.py log                 lihat hasil terakhir dan apakah masih berjalan (langsung selesai)
 'baseline' dan 'reset' HANYA menyentuh 3 situs uji di /var/www/uji dan tidak pernah berjalan otomatis; Anda sendiri yang menjalankannya.
 'buat', 'sync', 'baseline', 'reset', dan 'hapus' cukup dijalankan biasa: kemajuan tampil di layar dan prompt kembali saat selesai. Kalau SSH putus,
@@ -25,6 +27,9 @@ Yang dilakukan "buat" untuk tiap situs:
   1. rsync folder situs produksi -> /var/www/uji/<domain-uji>/ (di luar /var/www/html, supaya M1 tidak menganggapnya berkas baru)
   2. mysqldump database produksi (sebagai root lewat socket) -> database uji_<nama> dengan akun dan kata sandi sendiri
   3. menyesuaikan konfigurasi: kredensial database, alamat situs (WordPress/OJS), folder berkas OJS, jalur absolut
+  3b. WordPress: SEMUA alamat situs asli di database (isi tulisan, Elementor, slider, opsi tema/widget, data berseri PHP
+      dan JSON) dan di berkas CSS/JS/JSON buatan plugin di wp-content/uploads diganti ke domain uji. Tanpa ini gambar
+      slider tetap diambil dari situs asli dan ditolak browser (CORS), dan klik tautan pindah ke produksi
   4. mematikan email keluar (WordPress: mu-plugin; OJS: mailer log) supaya salinan tidak mengirim email ke pengguna sungguhan
   5. vhost Nginx dari blok server produksi: server_name/root diganti, hanya IP yang diizinkan (geo atas IP asli setelah real_ip), noindex
   6. log salinan ditulis TERPISAH di /var/log/nginx/uji/ (format log sama dengan produksi), supaya lalu lintas uji tidak
@@ -154,11 +159,27 @@ def vhost_uji(blok_list, src, dst, src_dir, dst_dir):
     return "# dibuat oleh salin-uji.py dari vhost %s - JANGAN disunting manual, jalankan ulang salin-uji.py\n\n" % src + "\n\n".join(out) + "\n"
 
 
-def tulis_izin(ips):
+def izin_tambahan_lama():
+    """IP tambahan (--ip) yang sudah ada di uji-izin.conf: ditandai '# tambahan', dipertahankan saat berkas ditulis ulang."""
+    out = []
+    try:
+        for ln in open(NGX_IZIN):
+            m = re.match(r"^\s*([0-9a-fA-F:.]+(?:/\d+)?)\s+1;\s*#\s*tambahan", ln)
+            if m:
+                out.append(m.group(1))
+    except OSError:
+        pass
+    return out
+
+
+def tulis_izin(ips, tambahan=()):
     """geo membaca alamat pengunjung SETELAH real_ip Cloudflare diproses. Header CF-Connecting-IP
     hanya dipercaya bila koneksi datang dari rentang IP Cloudflare, jadi header palsu dari akses
-    langsung ke server diabaikan. geo juga menerima CIDR dan IPv6."""
-    baris = "\n".join("    %s 1;" % ip for ip in ips)
+    langsung ke server diabaikan. geo juga menerima CIDR dan IPv6.
+    IP dari --ip ditandai '# tambahan' supaya ip-kantor-sync.sh tidak membuangnya saat IP kantor berubah."""
+    tambahan = list(dict.fromkeys(list(tambahan) + izin_tambahan_lama()))
+    ips = list(dict.fromkeys(list(ips) + tambahan))
+    baris = "\n".join("    %s 1;%s" % (ip, "   # tambahan" if ip in tambahan else "") for ip in ips)
     isi = ("# dibuat oleh salin-uji.py / ip-kantor-sync.sh: IP yang boleh membuka situs salinan uji-*.\n"
            "geo $uji_boleh {\n    default 0;\n%s\n}\n" % baris)
     open(NGX_IZIN, "w").write(isi)
@@ -317,12 +338,15 @@ def kata_sandi(dst):
 
 DISESUAIKAN = (".user.ini", "wordfence-waf.php", "wp-content/advanced-cache.php", "wp-content/wp-cache-config.php", ".htaccess")
 MU_UJI = "wp-content/mu-plugins/uji-tanpa-email.php"
+# drop-in cache objek (Redis/Memcached): di salinan DIBUANG, supaya salinan tidak membaca/menulis cache milik produksi
+# (kunci cache sama -> salinan bisa menampilkan alamat/opsi produksi, atau mengotori cache produksi)
+DIBUANG_WP = ("wp-content/object-cache.php",)
 
 
 def berkas_khusus(r):
     """Berkas yang isinya beda di salinan. Tidak pernah ditimpa rsync, supaya salinan tidak sempat
     tersambung ke database produksi; isinya dibuat ulang oleh sesuaikan_berkas()."""
-    return list(dict.fromkeys([r["conf"]] + list(DISESUAIKAN) + ([MU_UJI] if r["app"] == "WordPress" else [])))
+    return list(dict.fromkeys([r["conf"]] + list(DISESUAIKAN) + ([MU_UJI] + list(DIBUANG_WP) if r["app"] == "WordPress" else [])))
 
 
 def tulis_aman(path, teks, ref=None):
@@ -342,14 +366,14 @@ def salin_berkas(r):
     os.makedirs(TUJUAN, mode=0o755, exist_ok=True)
     kecuali = ["--exclude=wp-content/cache/"] + ["--exclude=/%s" % rel for rel in berkas_khusus(r)]
     sh(["rsync", "-aHAX", "--delete"] + kecuali + [r["site_dir"] + "/", r["dst_dir"] + "/"])
-    ok("berkas disalin (rsync) ke %s" % r["dst_dir"])
+    ok("berkas situs disalin ke %s" % r["dst_dir"])
     if r.get("files_dir") and not r.get("files_dalam"):
         if not os.path.isdir(r["files_src"]):
             raise RuntimeError("folder berkas OJS %s tidak ada" % r["files_src"])
         sh(["rsync", "-aHAX", "--delete", r["files_src"] + "/", r["files_dst"] + "/"])
         ok("folder berkas OJS disalin ke %s" % r["files_dst"])
     elif r.get("files_dalam"):
-        ok("folder berkas OJS ada di dalam folder situs, sudah ikut tersalin: %s" % r["files_dst"])
+        ok("folder berkas OJS ikut tersalin bersama folder situs: %s" % r["files_dst"])
 
 
 def bersihkan_cache_ojs(r):
@@ -372,10 +396,203 @@ def salin_db(r):
         "GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'localhost';" % (db, db, u, pw, u, pw, db, u))
     sh("set -o pipefail; mysqldump --single-transaction --routines --triggers --events --default-character-set=utf8mb4 '%s' | mysql '%s'" % (r["db"], db))
     jml = sql("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='%s'" % db).strip()
-    ok("database %s ditarik ke %s (%s tabel)" % (r["db"], db, jml))
+    ok("database %s disalin ke %s (%s tabel)" % (r["db"], db, jml))
     if r["app"] == "WordPress":
         sql("UPDATE `%soptions` SET option_value='%s' WHERE option_name IN ('siteurl','home')" % (r["prefix"], "https://" + r["dst"]), db)
+        ganti_url_db(r)
     bersihkan_cache_ojs(r)
+
+
+PHP_GANTI_URL = r"""<?php
+// salin-uji.py: ganti alamat situs asli -> situs uji di SEMUA tabel database salinan.
+// Aman untuk data berseri PHP termasuk objek (panjang string dihitung ulang) dan JSON (\/ ikut diganti).
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$db = new mysqli('localhost', getenv('U_DB_USER'), getenv('U_DB_PASS'), getenv('U_DB_NAME'));
+$db->set_charset('utf8mb4');
+$pasang = json_decode(getenv('U_PASANG'), true);
+$kunci = getenv('U_KUNCI');
+$rusak = 0;
+// Penulis ulang data berseri PHP tanpa unserialize(): token dibaca satu per satu, hanya isi s:N:"..." yang diganti
+// dan panjangnya dihitung ulang. Objek, angka desimal, dan referensi tetap persis seperti aslinya.
+function berseri($v) {
+    return is_string($v) && strlen($v) >= 4 && (bool)preg_match('/^(a:\d+:\{|O:\d+:"|s:\d+:"|C:\d+:")/', $v)
+        && in_array(substr(rtrim($v), -1), array(';', '}'), true);
+}
+function tulis_ulang($v, $pasang, &$i) {
+    $n = strlen($v); $out = '';
+    while ($i < $n) {
+        $c = $v[$i];
+        if ($c === '}') { $out .= '}'; $i++; return $out; }
+        if ($c === 'N' && substr($v, $i, 2) === 'N;') { $out .= 'N;'; $i += 2; continue; }
+        if (strpos('idbrR', $c) !== false && $v[$i + 1] === ':') {
+            $j = strpos($v, ';', $i); if ($j === false) throw new Exception('rusak');
+            $out .= substr($v, $i, $j - $i + 1); $i = $j + 1; continue;
+        }
+        if (($c === 's' || $c === 'E') && $v[$i + 1] === ':') {
+            $j = strpos($v, ':', $i + 2); $len = (int)substr($v, $i + 2, $j - $i - 2);
+            if ($v[$j + 1] !== '"' || substr($v, $j + 2 + $len, 2) !== '";') throw new Exception('rusak');
+            $isi = substr($v, $j + 2, $len);
+            if ($c === 's') $isi = ganti($isi, $pasang);
+            $out .= $c . ':' . strlen($isi) . ':"' . $isi . '";'; $i = $j + 4 + $len; continue;
+        }
+        if ($c === 'a' && $v[$i + 1] === ':') {
+            $j = strpos($v, '{', $i); if ($j === false) throw new Exception('rusak');
+            $out .= substr($v, $i, $j - $i + 1); $i = $j + 1;
+            $out .= tulis_ulang($v, $pasang, $i); continue;
+        }
+        if ($c === 'O' && $v[$i + 1] === ':') {
+            $j = strpos($v, ':', $i + 2); $len = (int)substr($v, $i + 2, $j - $i - 2);
+            $k = strpos($v, '{', $j + 3 + $len); if ($k === false) throw new Exception('rusak');
+            $out .= substr($v, $i, $k - $i + 1); $i = $k + 1;
+            $out .= tulis_ulang($v, $pasang, $i); continue;
+        }
+        if ($c === 'C' && $v[$i + 1] === ':') {     // serialisasi khusus kelas: disalin apa adanya
+            $j = strpos($v, ':', $i + 2); $len = (int)substr($v, $i + 2, $j - $i - 2);
+            $k = strpos($v, ':', $j + 3 + $len); $dl = (int)substr($v, $k + 1);
+            $m = strpos($v, '{', $k); $out .= substr($v, $i, $m - $i + 1 + $dl + 1); $i = $m + 1 + $dl + 1; continue;
+        }
+        throw new Exception('rusak');
+    }
+    return $out;
+}
+function ganti($v, $pasang) {
+    global $rusak;
+    if (berseri($v)) {
+        try {
+            $i = 0; $hasil = tulis_ulang($v, $pasang, $i);
+            if ($i === strlen(rtrim($v)) && @unserialize($hasil, array('allowed_classes' => false)) !== false) return $hasil;
+        } catch (Exception $e) {}
+        $rusak++;
+        return $v;                                   // tidak dikenali: biarkan (lebih baik tidak berubah daripada rusak)
+    }
+    return strtr($v, $pasang);
+}
+$hasil = array(); $lewat = array(); $galat = '';
+$tabel = $db->query("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'")->fetch_all();
+foreach ($tabel as $t) {
+    $t = $t[0];
+    $kol = array(); $pk = array(); $maks = array();
+    foreach ($db->query("SHOW COLUMNS FROM `$t`")->fetch_all(MYSQLI_ASSOC) as $c) {
+        if ($c['Key'] === 'PRI') $pk[] = $c['Field'];
+        if (preg_match('/char|text|json|enum|set/i', $c['Type']) && !preg_match('/^(enum|set)/i', $c['Type'])) {
+            $kol[] = $c['Field'];
+            if (preg_match('/char\((\d+)\)/i', $c['Type'], $m)) $maks[$c['Field']] = (int)$m[1];   // varchar(255) dsb.
+        }
+    }
+    if (!$kol) continue;
+    foreach ($kol as $c) {
+        $q = $db->prepare("SELECT " . ($pk ? implode(',', array_map(function ($x) { return "`$x`"; }, $pk)) . ',' : '') .
+                          "`$c` FROM `$t` WHERE LOCATE(?, `$c`) > 0");
+        $q->bind_param('s', $kunci);
+        $q->execute();
+        $rows = $q->get_result()->fetch_all(MYSQLI_NUM);
+        foreach ($rows as $row) {
+            $lama = array_pop($row);
+            $baru = ganti($lama, $pasang);
+            if ($baru === $lama) continue;
+            if (isset($maks[$c]) && (function_exists('mb_strlen') ? mb_strlen($baru, 'UTF-8') : preg_match_all('/./su', $baru)) > $maks[$c]) {     // mis. guid 255 karakter + "uji."
+                $lewat["$t.$c"] = (isset($lewat["$t.$c"]) ? $lewat["$t.$c"] : 0) + 1;
+                continue;
+            }
+            if ($pk) {
+                $w = implode(' AND ', array_map(function ($x) { return "`$x` <=> ?"; }, $pk));
+                $u = $db->prepare("UPDATE `$t` SET `$c` = ? WHERE $w");
+                $arg = array_merge(array($baru), $row);
+            } else {
+                $u = $db->prepare("UPDATE `$t` SET `$c` = ? WHERE `$c` = ? LIMIT 1");
+                $arg = array($baru, $lama);
+            }
+            $u->bind_param(str_repeat('s', count($arg)), ...$arg);
+            try {
+                $u->execute();
+            } catch (mysqli_sql_exception $e) {                       // satu baris gagal tidak menghentikan semuanya
+                $lewat["$t.$c"] = (isset($lewat["$t.$c"]) ? $lewat["$t.$c"] : 0) + 1;
+                if (!$galat) $galat = "$t.$c: " . $e->getMessage();
+                continue;
+            }
+            $hasil["$t.$c"] = (isset($hasil["$t.$c"]) ? $hasil["$t.$c"] : 0) + $u->affected_rows;
+        }
+    }
+}
+echo json_encode(array('ubah' => (object)$hasil, 'rusak' => $rusak, 'lewat' => (object)$lewat, 'galat' => $galat));
+"""
+
+
+def pasangan_url(src, dst):
+    """Pasangan alamat asli -> uji. Bentuk JSON (\\/), urlencode, dan tanpa skema ikut diganti.
+    'https://stai-ali.ac.id' tidak cocok dengan 'https://jurnal.stai-ali.ac.id', jadi situs lain aman."""
+    p = {}
+    for sk in ("https://", "http://"):
+        p[sk + src] = sk + dst
+        p[sk.replace("/", "\\/") + src] = sk.replace("/", "\\/") + dst
+        p[sk.replace(":", "%3A").replace("/", "%2F") + src] = sk.replace(":", "%3A").replace("/", "%2F") + dst
+    p["//" + src] = "//" + dst
+    p["\\/\\/" + src] = "\\/\\/" + dst
+    return p
+
+
+def ganti_url_db(r):
+    """WordPress: semua alamat situs asli di database salinan -> domain uji (aman untuk data berseri PHP)."""
+    if r["app"] != "WordPress":
+        return
+    cek_php = subprocess.run(["php", "-r", "exit(extension_loaded('mysqli') ? 0 : 1);"], capture_output=True)
+    if cek_php.returncode != 0:
+        warn("php-cli dengan mysqli belum terpasang, jadi alamat situs asli di database tidak diganti (gambar bisa kena CORS). Pasang: apt install php-cli php-mysql")
+        return
+    fd, tmp = __import__("tempfile").mkstemp(prefix="salin-uji-", suffix=".php")
+    try:
+        os.write(fd, PHP_GANTI_URL.encode()); os.close(fd)
+        env = {"PATH": "/usr/bin:/bin", "U_DB_USER": r["akun_uji"], "U_DB_PASS": kata_sandi(r["dst"]), "U_DB_NAME": r["db_uji"],
+               "U_PASANG": __import__("json").dumps(pasangan_url(r["src"], r["dst"])), "U_KUNCI": r["src"]}
+        p = subprocess.run(["php", "-d", "memory_limit=1024M", tmp], capture_output=True, text=True, env=env)
+    finally:
+        os.remove(tmp)
+    if p.returncode != 0:
+        raise RuntimeError("ganti alamat di database gagal: %s" % (p.stderr or p.stdout).strip()[-600:])
+    h = __import__("json").loads(p.stdout)
+    jml = sum(h["ubah"].values())
+    ok("database: %s alamat diganti ke %s" % ("{:,}".format(jml).replace(",", "."), r["dst"]))
+    if h.get("lewat"):
+        kol = sorted({k.split(".", 1)[1] for k in h["lewat"]})
+        print("  [INFO] %d alamat dilewati karena kolomnya terlalu pendek (%s). Tampilan tidak terpengaruh%s" % (
+            sum(h["lewat"].values()), ", ".join(kol[:4]), ". Contoh galat: " + h["galat"][:150] if h.get("galat") else ""))
+    if h["rusak"]:
+        warn("%d data tidak bisa dibaca, dibiarkan apa adanya (biasanya cache plugin yang memang sudah rusak)" % h["rusak"])
+
+
+def ganti_url_berkas(r):
+    """WordPress: CSS/JS/JSON buatan plugin (Elementor, slider, tema) di wp-content/uploads memuat alamat absolut."""
+    if r["app"] != "WordPress":
+        return
+    up = os.path.join(r["dst_dir"], "wp-content", "uploads")
+    pasang = [(a.encode(), b.encode()) for a, b in sorted(pasangan_url(r["src"], r["dst"]).items(), key=lambda kv: -len(kv[0]))]
+    kunci = r["src"].encode()
+    n = 0
+    for akar, _, berkas in os.walk(up):
+        for f in berkas:
+            if not f.endswith((".css", ".js", ".json")):
+                continue
+            p = os.path.join(akar, f)
+            try:
+                if os.path.islink(p) or os.path.getsize(p) > 20 * 1024 * 1024:
+                    continue
+                isi = open(p, "rb").read()
+            except OSError:
+                continue
+            if kunci not in isi:
+                continue
+            baru = isi
+            for a, b in pasang:
+                baru = baru.replace(a, b)
+            if baru != isi:
+                st = os.stat(p)
+                with open(p + ".salin-uji.tmp", "wb") as fh:
+                    fh.write(baru)
+                os.chown(p + ".salin-uji.tmp", st.st_uid, st.st_gid)
+                os.chmod(p + ".salin-uji.tmp", st.st_mode & 0o7777)
+                os.replace(p + ".salin-uji.tmp", p)
+                n += 1
+    ok("uploads: %d berkas CSS/JS ikut diganti" % n)
 
 
 def sesuaikan_berkas(r):
@@ -417,12 +634,31 @@ def sesuaikan_berkas(r):
         elif os.path.isfile(d):
             os.remove(d)
     if r["app"] == "WordPress":
+        for rel in DIBUANG_WP:
+            d = os.path.join(r["dst_dir"], rel)
+            if os.path.isfile(d) or os.path.isfile(os.path.join(r["site_dir"], rel)):
+                if os.path.isfile(d):
+                    os.remove(d)
+                info("%s tidak dipakai di salinan, supaya salinan tidak memakai cache situs asli" % rel)
         tulis_aman(os.path.join(r["dst_dir"], MU_UJI),
                    "<?php\n/* salinan uji: semua email keluar dibatalkan (salin-uji.py) */\nadd_filter('pre_wp_mail', '__return_false');\n",
                    os.path.join(r["dst_dir"], "wp-content"))
         os.chmod(os.path.join(r["dst_dir"], MU_UJI), 0o644)
     bersihkan_cache_ojs(r)
-    ok("konfigurasi %s disesuaikan (database, alamat %s, email keluar dimatikan)" % (r["conf"], url))
+    ok("%s disesuaikan: database salinan, alamat %s, email keluar dimatikan" % (r["conf"], url))
+
+
+def perbaiki_alamat(r):
+    """Untuk salinan yang sudah ada: alamat di database + berkas uploads, dan buang drop-in cache objek."""
+    if not sudah_ada(r):
+        raise RuntimeError("salinan %s belum ada (buat dulu)" % r["dst"])
+    for rel in DIBUANG_WP:
+        d = os.path.join(r["dst_dir"], rel)
+        if os.path.isfile(d):
+            os.remove(d)
+            info("%s dibuang dari salinan, supaya salinan tidak memakai cache situs asli" % rel)
+    ganti_url_db(r)
+    ganti_url_berkas(r)
 
 
 def tulis_vhost(r):
@@ -435,10 +671,11 @@ def tulis_vhost(r):
 
 
 def salin(r):
-    print("\n== %s  ->  %s (%s)" % (r["src"], r["dst"], r["app"]))
+    print("\n%s ke %s (%s)" % (r["src"], r["dst"], r["app"]))
     salin_berkas(r)
     salin_db(r)
     sesuaikan_berkas(r)
+    ganti_url_berkas(r)
     tulis_vhost(r)
 
 
@@ -503,17 +740,17 @@ def _jalankan_tiap(rs, fn, judul):
             warn("%s: %s" % (r["src"], r["galat"])); continue
         if not sudah_ada(r):
             warn("%s belum dibuat, dilewati" % r["dst"]); continue
-        print("\n== %s %s ==" % (judul, r["dst"]))
+        print("\n%s" % r["dst"])
         try:
             fn(r); dikerjakan.append(r)
         except Exception as e:
-            gagal.append(r["dst"]); warn("%s GAGAL: %s" % (r["dst"], e))
+            gagal.append(r["dst"]); print("  [FAIL] %s gagal: %s" % (r["dst"], e))
     print()
     if gagal:
-        sys.exit("SELESAI DENGAN KEGAGALAN: " + ", ".join(gagal) + " (lihat baris GAGAL di atas)")
+        sys.exit("Selesai, tetapi gagal untuk: " + ", ".join(gagal) + " (lihat baris [FAIL] di atas)")
     if not dikerjakan:
-        sys.exit("Tidak ada situs uji yang diproses (buat dulu dengan: python3 %s buat)." % sys.argv[0])
-    ok("SELESAI: %s untuk %d situs uji" % (judul, len(dikerjakan)))
+        sys.exit("Tidak ada situs uji yang diproses. Buat dulu: python3 %s buat" % sys.argv[0])
+    print("Selesai (%s, %d situs uji)." % (judul, len(dikerjakan)))
 
 
 def sudah_ada(r):
@@ -522,10 +759,11 @@ def sudah_ada(r):
 
 def sinkron(r, web=True, db=True):
     """Samakan salinan yang SUDAH ADA dengan keadaan terbaru situs asli. Vhost dan IP izin tidak diubah."""
-    print("\n== sync %s  ->  %s (%s)%s" % (r["src"], r["dst"], r["app"], "" if (web and db) else (" [hanya web]" if web else " [hanya database]")))
+    print("\n%s ke %s (%s)%s" % (r["src"], r["dst"], r["app"], "" if (web and db) else (", hanya berkas" if web else ", hanya database")))
     if web:
         salin_berkas(r)
         sesuaikan_berkas(r)
+        ganti_url_berkas(r)
     if db:
         salin_db(r)
 
@@ -553,7 +791,7 @@ def status(rs):
         c = subprocess.run(["curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "-m", "20", "https://%s/?c=%d" % (r["dst"], secrets.randbelow(99999))],
                            capture_output=True, text=True).stdout
         ada = os.path.isdir(r["dst_dir"])
-        info("%-28s salinan %-5s HTTP %s %s" % (r["dst"], "ada" if ada else "BELUM", c,
+        info("%-28s salinan %-5s HTTP %s %s" % (r["dst"], "ada" if ada else "belum", c,
              "(403 = IP Anda tidak diizinkan, itu benar bila dicek dari server)" if c == "403" else ""))
 
 
@@ -624,9 +862,8 @@ def mulai_jalan(mode, a):
     f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w")
     sys.stdout = _Ganda(sys.__stdout__, f)
     sys.stderr = _Ganda(sys.__stderr__, f)
-    print("salin-uji.py %s" % " ".join(a))
-    info("log disimpan di %s" % path)
-    info("kalau koneksi SSH putus, proses tetap lanjut; lihat hasilnya nanti dengan: python3 %s log" % sys.argv[0])
+    print("salin-uji.py %s   (log: %s)" % (" ".join(a), path))
+    info("kalau SSH putus, proses tetap jalan. Lihat hasilnya nanti: python3 %s log" % sys.argv[0])
     return kunci
 
 
@@ -634,25 +871,25 @@ def jalankan_sync(rs, web=True, db=True):
     import time
     if not web and not db:
         sys.exit("Pilih salah satu: --web atau --db (atau tanpa keduanya untuk web + database).")
-    print("== Sync salinan uji dengan situs asli (situs asli hanya dibaca), data per %s ==" % time.strftime("%Y-%m-%d %H:%M"))
-    warn("penanda dan akun uji yang pernah ditanam di salinan akan hilang; salinan disamakan lagi dengan situs asli")
+    print("Menyamakan salinan uji dengan situs asli per %s (situs asli hanya dibaca)" % time.strftime("%Y-%m-%d %H:%M"))
+    warn("penanda dan akun uji yang pernah ditanam di salinan akan hilang")
     gagal, dikerjakan = [], []
     for r in rs:
         if "galat" in r:
             warn("%s: %s" % (r["src"], r["galat"])); continue
         if not sudah_ada(r):
-            warn("%s belum dibuat, dilewati (buat dulu: python3 %s buat --hanya %s)" % (r["dst"], sys.argv[0], r["dst"])); continue
+            warn("%s belum dibuat, dilewati. Buat dulu: python3 %s buat --hanya %s" % (r["dst"], sys.argv[0], r["dst"])); continue
         try:
             sinkron(r, web, db); dikerjakan.append(r)
         except Exception as e:
-            gagal.append(r["dst"]); warn("%s GAGAL: %s" % (r["dst"], e))
+            gagal.append(r["dst"]); print("  [FAIL] %s gagal: %s" % (r["dst"], e))
     print()
     status(dikerjakan)
     if gagal:
-        sys.exit("SELESAI DENGAN KEGAGALAN: " + ", ".join(gagal) + " (lihat baris GAGAL di atas)")
+        sys.exit("Selesai, tetapi gagal untuk: " + ", ".join(gagal) + " (lihat baris [FAIL] di atas)")
     if not dikerjakan:
-        sys.exit("Tidak ada salinan yang di-sync.")
-    ok("SELESAI: %d salinan sudah sama dengan situs asli" % len(dikerjakan))
+        sys.exit("Tidak ada salinan yang disamakan.")
+    print("Selesai. %d salinan sudah sama dengan situs asli." % len(dikerjakan))
 
 
 def lihat_log():
@@ -685,11 +922,11 @@ def main():
         sys.exit("Jalankan sebagai root.")
     a = sys.argv[1:]
     mode = a[0] if a and not a[0].startswith("--") else "cek"
-    if mode not in ("cek", "buat", "status", "hapus", "log", "sync", "baseline", "reset"):
+    if mode not in ("cek", "buat", "status", "hapus", "log", "sync", "baseline", "reset", "alamat"):
         sys.exit(__doc__.split("Yang dilakukan")[0].strip())
     if mode == "log":
         return lihat_log()
-    _kunci = mulai_jalan(mode, a) if mode in ("buat", "hapus", "sync", "baseline", "reset") else None  # noqa: F841 (kunci dipegang sampai selesai)
+    _kunci = mulai_jalan(mode, a) if mode in ("buat", "hapus", "sync", "baseline", "reset", "alamat") else None  # noqa: F841 (kunci dipegang sampai selesai)
     hanya = a[a.index("--hanya") + 1] if "--hanya" in a else None
     tambahan = [a[i + 1] for i, x in enumerate(a) if x == "--ip" and i + 1 < len(a)]
     if mode == "hapus":
@@ -699,39 +936,46 @@ def main():
         return status(rs)
     if mode == "sync":
         return jalankan_sync(rs, web="--db" not in a, db="--web" not in a)
+    if mode == "alamat":
+        print("Mengganti alamat situs asli dengan domain uji di salinan WordPress yang sudah ada")
+        rs = [r for r in rs if r.get("app") == "WordPress"]
+        hasil = _jalankan_tiap(rs, perbaiki_alamat, "alamat")
+        if any(os.path.isdir(os.path.join(BASELINE, r["dst"])) for r in rs):
+            print("Baseline masih versi lama, perbarui dengan: python3 %s baseline" % sys.argv[0])
+        return hasil
     if mode == "baseline":
-        print("== Simpan baseline BERSIH situs uji (snapshot berkas + database untuk 'reset') ==")
+        print("Menyimpan baseline bersih situs uji (berkas + database, dipakai oleh 'reset')")
         return _jalankan_tiap(rs, buat_baseline, "baseline")
     if mode == "reset":
-        print("== Reset situs uji ke baseline bersih ==")
-        warn("semua berkas asing yang ditanam setelah baseline (malware uji, backdoor) akan DIHAPUS di 3 situs uji")
+        print("Mengembalikan situs uji ke baseline bersih")
+        warn("berkas yang ditanam setelah baseline (malware uji, backdoor) di situs uji akan dihapus")
         return _jalankan_tiap(rs, reset_baseline, "reset")
-    print("== Rencana salinan uji (situs asli hanya dibaca) ==")
+    print("Rencana salinan uji (situs asli hanya dibaca)")
     total = 0
     for r in rs:
         if "galat" in r:
             warn("%s: %s" % (r["src"], r["galat"])); continue
         total += r["ukuran"] + r.get("files_ukuran", 0)
-        print("\n  %s  ->  %s" % (r["src"], r["dst"]))
+        print("\n  %s ke %s" % (r["src"], r["dst"]))
         info("aplikasi      : %s (%s)" % (r["app"], r["conf"]))
-        info("folder        : %s (%s)  ->  %s" % (r["site_dir"], gb(r["ukuran"]), r["dst_dir"]))
+        info("folder        : %s (%s) ke %s" % (r["site_dir"], gb(r["ukuran"]), r["dst_dir"]))
         if r.get("files_dir"):
             if r.get("files_dalam"):
-                info("berkas OJS    : %s (di dalam folder situs, ikut tersalin)  ->  %s" % (r["files_src"], r["files_dst"]))
+                info("berkas OJS    : %s (di dalam folder situs, ikut tersalin) ke %s" % (r["files_src"], r["files_dst"]))
             else:
-                info("berkas OJS    : %s (%s)  ->  %s" % (r["files_src"], gb(r["files_ukuran"]), r["files_dst"]))
-        info("database      : %s  ->  %s (akun %s)" % (r["db"], r["db_uji"], r["akun_uji"]))
+                info("berkas OJS    : %s (%s) ke %s" % (r["files_src"], gb(r["files_ukuran"]), r["files_dst"]))
+        info("database      : %s ke %s (akun %s)" % (r["db"], r["db_uji"], r["akun_uji"]))
         info("vhost sumber  : %s (%d blok server)" % (r["vhost"], len(r["blok"])))
         info("log salinan   : %s/%s_access.log (terpisah dari log produksi)" % (LOG_UJI, r["dst"]))
     bebas = shutil.disk_usage(TUJUAN if os.path.isdir(TUJUAN) else "/var/www").free
     print()
     info("butuh sekitar %s, ruang kosong %s" % (gb(total), gb(bebas)))
     ips = ips_izin(tambahan)
-    info("IP yang boleh membuka salinan: %s" % (", ".join(ips) if ips else "BELUM ADA (isi IP_KANTOR atau pakai --ip)"))
+    info("IP yang boleh membuka salinan: %s" % (", ".join(ips) if ips else "belum ada (isi IP_KANTOR atau pakai --ip)"))
     if realip_aktif():
-        ok("real_ip Cloudflare aktif: izin dibaca dari IP asli pengunjung, header palsu diabaikan")
+        ok("real_ip Cloudflare aktif: izin memakai IP asli pengunjung, header palsu diabaikan")
     else:
-        warn("real_ip_header CF-Connecting-IP belum aktif di Nginx: salinan akan selalu 403 sampai real_ip dipasang")
+        warn("real_ip_header CF-Connecting-IP belum aktif di Nginx, jadi salinan selalu menjawab 403 sampai real_ip dipasang")
     info("DNS: buat record A uji, uji-jurnal, uji-library ke IP server di Cloudflare dengan Proxy aktif (awan oranye)")
     if mode != "buat":
         print("\nBelum ada yang diubah. Untuk membuat salinan: python3 %s buat" % sys.argv[0]); return
@@ -739,7 +983,7 @@ def main():
         sys.exit("Ruang disk tidak cukup.")
     if not ips:
         warn("tanpa IP yang diizinkan, salinan akan selalu menjawab 403")
-    tulis_izin(ips)
+    tulis_izin(ips, [ip for ip in tambahan if ip in ips])
     siapkan_log()
     gagal = []
     for r in rs:
@@ -748,21 +992,21 @@ def main():
         try:
             salin(r)
         except Exception as e:
-            gagal.append(r["dst"]); warn("%s GAGAL: %s" % (r["dst"], e))
+            gagal.append(r["dst"]); print("  [FAIL] %s gagal: %s" % (r["dst"], e))
     lulus, pesan = uji_nginx()
     if not lulus:
         for _, d in SITUS:
             f = os.path.join(NGX_EN, "uji-" + d)
             if os.path.islink(f):
                 os.remove(f)
-        sys.exit("nginx -t GAGAL, vhost uji dilepas lagi (produksi tidak terganggu):\n" + pesan)
+        sys.exit("nginx -t gagal, vhost uji dilepas lagi (situs asli tidak terganggu):\n" + pesan)
     sh(["systemctl", "reload", "nginx"])
     ok("nginx -t lulus dan dimuat ulang")
     print()
     status(rs)
     if gagal:
-        sys.exit("SELESAI DENGAN KEGAGALAN: " + ", ".join(gagal) + " (lihat baris GAGAL di atas)")
-    ok("SELESAI: semua salinan berhasil dibuat")
+        sys.exit("Selesai, tetapi gagal untuk: " + ", ".join(gagal) + " (lihat baris [FAIL] di atas)")
+    print("Selesai. Semua salinan berhasil dibuat.")
 
 
 if __name__ == "__main__":

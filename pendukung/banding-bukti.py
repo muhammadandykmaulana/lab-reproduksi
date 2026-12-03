@@ -13,7 +13,7 @@ Cara kerja (hanya MEMBACA, tidak mengubah apa pun):
   - ISI berkas TIDAK ditampilkan. Alat ini menilai berdasar tanda, bukan membedah muatannya.
 
 Pakai (root):
-  python3 banding-bukti.py <folder-bukti-situs> <folder-salinan-bersih> [--cepat] [--semua]
+  python3 banding-bukti.py <folder-bukti-situs> <folder-salinan-bersih> [--fokus] [--cuplikan] [--cepat] [--semua]
 Contoh:
   python3 banding-bukti.py /home/NAMA/evd/bukti/2026-10-27/jurnal.stai-ali.ac.id \\
                            /var/www/uji/uji-jurnal.stai-ali.ac.id
@@ -159,8 +159,11 @@ def verdikt(rel, php, tanda):
 def main():
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     opsi = {x for x in sys.argv[1:] if x.startswith("--")}
+    salah = opsi - {"--fokus", "--cuplikan", "--cepat", "--semua"}
+    if salah:
+        sys.exit("Opsi tidak dikenal: %s (yang ada: --fokus --cuplikan --cepat --semua)" % " ".join(sorted(salah)))
     if len(a) != 2:
-        sys.exit(__doc__.split("Pakai")[0].strip() + "\n\nPakai: python3 banding-bukti.py <folder-bukti-situs> <folder-salinan-bersih> [--cepat] [--semua]")
+        sys.exit(__doc__.split("Pakai")[0].strip() + "\n\nPakai: python3 banding-bukti.py <folder-bukti-situs> <folder-salinan-bersih> [--fokus] [--cuplikan] [--cepat] [--semua]")
     bukti, clean = os.path.realpath(a[0]), os.path.realpath(a[1])
     for d in (bukti, clean):
         if not os.path.isdir(d):
@@ -200,7 +203,7 @@ def main():
 
     out = "/root/banding-%s-%s.txt" % (re.sub(r"[^A-Za-z0-9.-]", "_", situs), time.strftime("%Y%m%d-%H%M%S"))
     tampil = 0
-    with open(out, "w") as f:
+    with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:   # hanya root
         f.write("# status\trel\tukuran\tsha256\tjenis\ttanda\tverdikt\ttingkat\n")
         for status, rel, ukr, s, jns, tanda, v, tingkat, cup in baris:
             f.write("%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n" % (status, rel, ukr, s, jns, ",".join(tanda), v, tingkat))
@@ -218,8 +221,8 @@ def main():
     if fokus:
         print("  (mode --fokus: hanya %d berkas tingkat tinggi/sedang yang ditampilkan)" % tampil)
     print("  Rincian lengkap (tanpa isi berkas) disimpan: %s" % out)
-    print("\n  Saran: mulai dari tingkat 'tinggi'. Tambah --cuplikan untuk melihat satu baris indikator (blob panjang disensor).")
-    print("  Untuk uji deteksi: salin SATU berkas ke situs uji -> jalankan pemeriksa M1 -> lihat FAIL -> reset.")
+    print("\n  Mulai periksa dari tingkat 'tinggi'. Tambah --cuplikan untuk melihat satu baris indikator (blob panjang disensor).")
+    print("  Untuk uji deteksi: salin satu berkas ke situs uji, jalankan pemeriksa M1, lihat FAIL-nya, lalu reset situs uji.")
     return 0
 
 

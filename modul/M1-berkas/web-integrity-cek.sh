@@ -1,6 +1,5 @@
 #!/bin/bash
-# web-integrity-cek.sh v3 - Modul M1 (deteksi berkas)
-# v3.1 (29 Nov 2026): heuristik webshell (perintah lewat variabel + input luar + tulis/unggah) dan alarm PHP baru di akar situs; ditemukan dari uji S1 putaran 1
+# web-integrity-cek.sh v3.2 - Modul M1 (deteksi berkas)
 # Pakai (root):
 #   web-integrity-cek.sh                 periksa webroot terhadap baseline (dipanggil timer lewat notify-run.sh)
 #   web-integrity-cek.sh --rebuild       buat baseline baru (HANYA saat situs dipastikan bersih)
@@ -8,6 +7,13 @@
 #                                        konfirmasi, arsip 6 baseline lama, lalu rebuild
 #   web-integrity-cek.sh --accept --yes  sama, tanpa pertanyaan (dipanggil SOC-IR setelah disetujui admin lewat Telegram);
 #                                        keluar kode 3 dan baseline TIDAK diubah bila masih ada temuan penghalang
+# Perubahan v3.2 (uji keseluruhan 3 Des 2026):
+#  - berkas PHP BARU di folder plugin/tema yang memuat fungsi perintah sistem DAN masukan pengguna ($_GET/$_POST) ditandai
+#    (sebelumnya folder plugin/tema dikecualikan, jadi webshell yang ditanam di folder tema lolos)
+#  - perintah lewat backtick dengan masukan pengguna (`$_GET[..]`) masuk pola IOC
+#  - akun palsu di database salinan uji (uji_*) tidak lagi ikut alert produksi (atur dengan WI_DB_LEWATI)
+#  - WEBROOT dan HASHDB_DIR dari lingkungan didahulukan (untuk menjalankan M1 pada situs salinan)
+# Perubahan v3.1: heuristik webshell lewat variabel (WEBSHELL-HEUR) dan PHP baru di akar situs (PHP BARU DI AKAR).
 # Perubahan v3: integrity-accept.sh digabung ke opsi --accept; pesan Telegram lewat notify-run.sh.
 # Perbaikan bug dari versi server 18 Nov 2026 (logika deteksi TIDAK diubah):
 #  - tidak ada lagi "grep | head" di akhir: head menutup pipe, pipefail mengambil status grep (141/2) dan systemd
@@ -31,15 +37,15 @@
 #   OJS_SITE="jurnal.kampus.ac.id"     (folder & log OJS, kosongkan bila tidak ada OJS)
 set -uo pipefail
 
-[ -f /etc/web-integrity.env ] && . /etc/web-integrity.env   # dibaca lebih awal supaya WEBROOT/HASHDB_DIR bisa diatur di sana
-WEBROOT="${WEBROOT:-/var/www/html}"
-HASHDB_DIR="${HASHDB_DIR:-/var/opt/filehash-web-all}"
+# nilai dari lingkungan (mis. saat memeriksa situs salinan) didahulukan daripada /etc/web-integrity.env
+_WR=${WEBROOT:-}; _HD=${HASHDB_DIR:-}
+[ -f /etc/web-integrity.env ] && . /etc/web-integrity.env
+WEBROOT="${_WR:-${WEBROOT:-/var/www/html}}"
+HASHDB_DIR="${_HD:-${HASHDB_DIR:-/var/opt/filehash-web-all}}"
 HASHDB="${HASHDB_DIR}/baseline.sha256"
 CURR="$(mktemp "${TMPDIR:-/run}/wi-curr.XXXXXX")"; DIFF="$(mktemp "${TMPDIR:-/run}/wi-diff.XXXXXX")"
 trap 'rm -f "$CURR" "$DIFF" "${CURR}".*' EXIT
 
-# shellcheck disable=SC1091
-[ -f /etc/web-integrity.env ] && . /etc/web-integrity.env
 : "${TELEGRAM_BOT_TOKEN:=}"; : "${TELEGRAM_CHAT_ID:=}"
 
 # ---- --accept: terima perubahan sah ke baseline (menggantikan integrity-accept.sh) ----
@@ -48,10 +54,10 @@ if [ "${1:-}" = "--accept" ]; then
   BLOCK_RE='^(\[FAIL\] )?(IOC:|WEBSHELL-HEUR:|PHP BARU DI AKAR:|PHP DI FOLDER DATA:|AKUN BARU/(SILUMAN|PALSU)|PLUGIN/MU-PLUGIN BARU:|EKSTENSI GANDA:|PHP DI DALAM GAMBAR:|OJS (ADMIN|UPLOADER|EKSTENSI)|DB OJS|CRONTAB www-data|authorized_keys)'
   [ "$(id -u)" -eq 0 ] || { echo "Jalankan dengan sudo."; exit 2; }
   [ -f "$HASHDB" ] || { echo "Baseline belum ada, jalankan: $0 --rebuild"; exit 1; }
-  echo "== Pemeriksaan perubahan terhadap baseline =="
+  echo "== Perubahan dibanding baseline =="
   OUT=$(mktemp "${TMPDIR:-/run}/wi-acc.XXXXXX"); WI_DIFF_MAX=999999999 NOTIFY_RUN_WRAPPED=1 "$0" > "$OUT" 2>&1
   grep -vE '^[<>] [0-9a-f]{64}  ' "$OUT" | head -40
-  echo "(daftar lengkap berkas: $HASHDB_DIR/accept-terakhir.txt)"
+  echo "(daftar lengkap berkas ada di $HASHDB_DIR/accept-terakhir.txt)"
   grep -E '^[<>] [0-9a-f]{64}  ' "$OUT" > "$HASHDB_DIR/accept-terakhir.txt"; chmod 600 "$HASHDB_DIR/accept-terakhir.txt"
   echo; echo "== Ringkasan perubahan per situs =="; printf '  %-34s %8s %8s %8s\n' situs berubah baru hilang
   grep -E '^[<>] [0-9a-f]{64}  ' "$OUT" | awk -v w="${WEBROOT}/" '{ t=$1; f=substr($0, index($0,$3)); sub("^" w, "", f); s=f; sub("/.*", "", s);
@@ -62,12 +68,12 @@ if [ "${1:-}" = "--accept" ]; then
   BLOCKERS=$(grep -cE "$BLOCK_RE" "$OUT" || true); rm -f "$OUT"
   echo
   if [ "$YES" -eq 1 ]; then
-    [ "$BLOCKERS" -gt 0 ] && { echo "DITOLAK: $BLOCKERS baris IOC/PHP data/akun/plugin baru masih ada. Baseline TIDAK diubah."; exit 3; }
-    echo "Mode --yes: tidak ada temuan penghalang, baseline diterima."
+    [ "$BLOCKERS" -gt 0 ] && { echo "DITOLAK: masih ada $BLOCKERS temuan serangan (IOC, PHP di folder data, akun, atau plugin baru). Baseline tidak diubah."; exit 3; }
+    echo "Mode --yes: tidak ada temuan serangan, perubahan diterima ke baseline."
   else
-    echo "JANGAN terima bila ada IOC, PHP DI FOLDER DATA, AKUN BARU/PALSU, atau PLUGIN BARU yang tidak Anda pasang sendiri."
-    echo "Selidiki dulu dengan kumpulkan-bukti.sh --auto."
-    [ "$BLOCKERS" -gt 0 ] && echo "!!! $BLOCKERS baris penghalang terdeteksi pada pemeriksaan barusan."
+    echo "Jangan diterima bila ada IOC, PHP di folder data, akun baru/palsu, atau plugin baru yang tidak Anda pasang sendiri."
+    echo "Selidiki dulu dan simpan buktinya: kumpulkan-bukti.sh --auto"
+    [ "$BLOCKERS" -gt 0 ] && echo "PERHATIAN: pemeriksaan barusan menemukan $BLOCKERS temuan serangan."
     read -rp "Terima perubahan di atas ke baseline? [y/N] " a
     [ "$a" = "y" ] || { echo "Dibatalkan, baseline tidak diubah."; exit 0; }
   fi
@@ -75,7 +81,7 @@ if [ "${1:-}" = "--accept" ]; then
   ls -1t "$HASHDB".* 2>/dev/null | tail -n +7 | xargs -r rm -f
   rm -f "$HASHDB_DIR/known_plugin_dirs.txt"       # daftar plugin yang dikenal ikut diperbarui
   "$0" --rebuild && NOTIFY_RUN_WRAPPED=1 "$0" >/dev/null 2>&1
-  echo "Selesai. Arsip baseline: $(ls "$HASHDB".* 2>/dev/null | wc -l) salinan."
+  echo "Selesai. Baseline lama yang disimpan: $(ls "$HASHDB".* 2>/dev/null | wc -l) salinan."
   exit 0
 fi
 
@@ -102,9 +108,9 @@ build_list() {
 if [ "${1:-}" = "--rebuild" ]; then
   mkdir -p "$HASHDB_DIR"; chmod 700 "$HASHDB_DIR"
   build_list "$HASHDB"; chmod 600 "$HASHDB"
-  echo "[OK] baseline dibuat ulang: $HASHDB ($(wc -l < "$HASHDB") file)"; exit 0
+  echo "[ OK ] baseline dibuat ulang: $(wc -l < "$HASHDB") berkas ($HASHDB)"; exit 0
 fi
-[ -f "$HASHDB" ] || { echo "[!] Baseline belum ada. Jalankan: $0 --rebuild setelah situs bersih."; send_alert "web-integrity: baseline belum ada di $(hostname)"; exit 1; }
+[ -f "$HASHDB" ] || { echo "[!] Baseline belum ada. Buat setelah situs dipastikan bersih: $0 --rebuild"; send_alert "web-integrity: baseline belum ada di $(hostname)"; exit 1; }
 
 ALERTS=""
 add() { ALERTS+="$1"$'\n'; }
@@ -115,7 +121,7 @@ diff "$HASHDB" "$CURR" > "$DIFF" || true
 CHANGED=$(grep -E '^[<>] [0-9a-f]{64}  /' "$DIFF" | sed -E 's/^[<>] [0-9a-f]{64}  //' | sort -u)
 NCHANGED=$(grep -c . <<< "$CHANGED") || NCHANGED=0
 
-IOC='hash_equals[[:space:]]*\([^)]{0,60}\$_GET\[.t.\]|<<S>>|GH_R0_EXEC|SSInjection|wordpress-svc\.internal|(shell_exec|passthru|system|exec|popen|proc_open)[[:space:]]*\([[:space:]]*\$_(GET|POST|REQUEST|COOKIE)|eval[[:space:]]*\([[:space:]]*(base64_decode|gzinflate|str_rot13|\$_(GET|POST|REQUEST|COOKIE))|assert[[:space:]]*\([[:space:]]*\$_|gs-netcat|gsocket|base64_decode\(\$_(GET|POST|REQUEST)|slot gacor|togel'
+IOC='hash_equals[[:space:]]*\([^)]{0,60}\$_GET\[.t.\]|<<S>>|GH_R0_EXEC|SSInjection|wordpress-svc\.internal|(shell_exec|passthru|system|exec|popen|proc_open)[[:space:]]*\([[:space:]]*\$_(GET|POST|REQUEST|COOKIE)|eval[[:space:]]*\([[:space:]]*(base64_decode|gzinflate|str_rot13|\$_(GET|POST|REQUEST|COOKIE))|assert[[:space:]]*\([[:space:]]*\$_|gs-netcat|gsocket|base64_decode\(\$_(GET|POST|REQUEST)|`[^`]{0,80}\$_(GET|POST|REQUEST|COOKIE)|slot gacor|togel'
 IOC_MARK='<<S>>|GH_R0_EXEC|SSInjection|wordpress-svc\.internal|gs-netcat|gsocket|slot gacor'
 SIG='0xNix Encrypted Code|SPLIT&ENCRYPTed|yoibre\.com|aHR0cHM6Ly95b2li'
 IOC="$IOC|$SIG"; IOC_MARK="$IOC_MARK|$SIG"
@@ -152,7 +158,9 @@ while IFS= read -r f; do
       */wp-content/plugins/*|*/wp-content/themes/*|*/vendor/*|*/lib/pkp/*|*/wp-admin/*|*/wp-includes/*) lindung=1 ;;
       *) lindung=0 ;;
     esac
-    if { [ "$lindung" = 0 ] && [ "$k1" = 1 ] && [ "$sk" -ge 2 ]; } || { [ "$sk" -ge 3 ] && [ "$baru" = 1 ]; }; then
+    # v3.2: berkas BARU di folder plugin/tema dengan fungsi perintah sistem + masukan pengguna juga ditandai
+    if { [ "$lindung" = 0 ] && [ "$k1" = 1 ] && [ "$sk" -ge 2 ]; } || { [ "$sk" -ge 3 ] && [ "$baru" = 1 ]; } \
+       || { [ "$baru" = 1 ] && [ "$k1" = 1 ] && [ "$k2" = 1 ]; }; then
       add "WEBSHELL-HEUR: $f (kelas=$sk dari 3)"
     fi
     rel="${f#"$WEBROOT"/}"; re_akar='^([^/]+/)?[^/]+\.(php|phtml|phar|inc|pht|php[0-9])$'; re_wpc='/wp-content/[^/]+\.(php|phtml|phar|inc|pht|php[0-9])$'
@@ -179,7 +187,10 @@ fi
 rm -f "$CURR.pl" "$CURR.new"
 
 # ---- C) Akun admin palsu/susupan (WordPress) ----
+WI_DB_LEWATI=${WI_DB_LEWATI-uji_* zz_restore_test_*}     # salinan uji: akun ujinya bukan serangan ke situs asli
 for db in $(mariadb -N -e "SHOW DATABASES" 2>/dev/null | grep -vE '^(information_schema|performance_schema|mysql|sys)$'); do
+  lewat=""; set -f; for pola in $WI_DB_LEWATI; do case "$db" in $pola) lewat=1;; esac; done; set +f
+  [ -n "$lewat" ] && continue
   for t in $(mariadb -N -e "SELECT table_name FROM information_schema.columns WHERE table_schema='$db' AND column_name='user_login' AND table_name LIKE '%users'" 2>/dev/null); do
     r=$(mariadb -N -e "SELECT CONCAT(ID,' ',user_login,' ',user_email,' ',user_registered) FROM \`$db\`.\`$t\`
         WHERE user_email LIKE '%.internal' OR user_login REGEXP '^(wpsvc|svc_)' OR user_registered >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)" 2>/dev/null)
@@ -233,7 +244,7 @@ SAFE_IPS=" ${IP_KANTOR:-} "     # IP kantor dari /etc/web-integrity.env
 while read -r n ip; do
   [ -n "$ip" ] || continue
   case "$SAFE_IPS" in *" $ip "*) continue;; esac
-  add "BRUTE-FORCE LOGIN OJS: $ip ($n percobaan) -> blokir lewat bot SOC: /blok $ip"
+  add "BRUTE-FORCE LOGIN OJS: $ip ($n percobaan). Blokir lewat bot SOC: /blok $ip"
 done < <(cat "/var/log/nginx/${OJS_SITE:-jurnal}_access.log" "/var/log/nginx/${OJS_SITE:-jurnal}_access.log.1" 2>/dev/null \
          | grep 'login/signIn' | awk '{print $1}' | sort | uniq -c | awk '$1>=20{print $1, $2}')
 
@@ -249,7 +260,7 @@ SELECT 'site_settings', MD5(GROUP_CONCAT(MD5(CONCAT(setting_name,IFNULL(setting_
 SELECT 'self_registration', MD5(GROUP_CONCAT(CONCAT(user_group_id,permit_self_registration) ORDER BY user_group_id)) FROM user_groups;
 SQL
 }
-if [ "${1:-}" = "--snapdb" ]; then db_snap > "$DBSNAP"; chmod 600 "$DBSNAP"; echo "[OK] snapshot DB: $(wc -l < "$DBSNAP") baris"; exit 0; fi
+if [ "${1:-}" = "--snapdb" ]; then db_snap > "$DBSNAP"; chmod 600 "$DBSNAP"; echo "[ OK ] snapshot DB: $(wc -l < "$DBSNAP") baris"; exit 0; fi
 if mariadb -N -e "USE \`$OJS_DB\`" 2>/dev/null; then
   if [ -s "$DBSNAP" ]; then
     db_snap > "$CURR.db"
@@ -269,21 +280,21 @@ fi
 
 # ---- Kirim ----
 if [ -n "$ALERTS" ]; then
-  MSG="⚠️ Web Integrity ALERT $(hostname) $(date '+%F %T')
+  MSG="⚠️ web-integrity · $(hostname) $(date '+%F %T')
 $ALERTS
 (total file berubah: ${NCHANGED})"
   send_alert "$MSG"
-  echo "Web Integrity ALERT $(hostname) $(date '+%F %T')"
+  echo "web-integrity $(hostname) $(date '+%F %T'): ada temuan"
   awk 'NF { print "[FAIL] " $0 }' <<< "$ALERTS"
   echo "(total file berubah: ${NCHANGED})"
   awk -v m="${WI_DIFF_MAX:-40}" '/^[<>]/ { if (++c <= m) print } END { if (c > m) printf "(... %d baris lagi tidak ditampilkan)\n", c - m }' "$DIFF"
 elif [ -s "$DIFF" ]; then
   # perubahan tanpa IOC: ringkas saja (update plugin/tema yang sah), jangan spam
-  echo "[i] ${NCHANGED} file berubah tanpa IOC (kemungkinan update sah)."
+  echo "[i] ${NCHANGED} berkas berubah tanpa tanda serangan (kemungkinan pembaruan yang sah)."
   awk -v m="${WI_DIFF_MAX:-40}" '/^[<>]/ { if (++c <= m) print } END { if (c > m) printf "(... %d baris lagi tidak ditampilkan)\n", c - m }' "$DIFF"
-  echo "[i] Bila perubahan ini memang update sah, terima ke baseline: $0 --accept"
+  echo "[i] Bila memang pembaruan sah, terima ke baseline: $0 --accept"
 else
-  echo "[OK] Tidak ada perubahan."
+  echo "[ OK ] tidak ada perubahan"
 fi
 
 # status keluar selalu eksplisit, supaya systemd tidak menandai FAILED karena status perintah terakhir

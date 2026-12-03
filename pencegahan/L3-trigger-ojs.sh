@@ -83,12 +83,13 @@ rencana() {
     echo "   --- $n"
     qd "$DB" "SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA='$DB' AND TRIGGER_NAME='$n'" | sed 's/^/   /'
   done <<<"$ada"
-  echo; echo "Akun palsu yang SUDAH ada di users (trigger baru tidak mengubahnya; periksa manual bila ada):"
+  echo; echo "Akun palsu yang sudah ada di users (trigger baru tidak mengubahnya; periksa manual bila ada):"
   local s; s=$(qd "$DB" "SELECT user_id, username, disabled FROM users WHERE email LIKE '$PENANDA_SUREL' OR username REGEXP '$PENANDA_NAMA'")
   if [ -z "$s" ]; then echo "   tidak ada"; else awk -F'\t' '{printf "   id=%s %s disabled=%s\n",$1,$2,$3}' <<<"$s"; fi
   echo; echo "Peran yang dicatat aturan 3 (role_id 1 Site Admin, 16 Journal Manager): $(qd "$DB" "SELECT COUNT(*) FROM user_groups WHERE role_id IN (1,16)") grup"
-  local sal; sal=$(q "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'uji\\_%'" | paste -sd' ' -)
-  echo; echo "Yang akan DITAMBAHKAN: tabel l3_audit_log, trigger l3_tolak_akun_palsu, trigger l3_audit_peran."
+  # salinan OJS saja (punya tabel users dan user_user_groups), satu database per perintah "uji"
+  local sal; sal=$(q "SELECT TABLE_SCHEMA FROM information_schema.TABLES WHERE TABLE_SCHEMA LIKE 'uji\\_%' AND TABLE_NAME='user_user_groups'" | head -1)
+  echo; echo "Yang akan ditambahkan: tabel l3_audit_log, trigger l3_tolak_akun_palsu, trigger l3_audit_peran."
   echo "Urutan aman: bash $0 uji ${sal:-<db-salinan>}   lalu   bash $0 pasang"
 }
 
@@ -107,7 +108,7 @@ ROLLBACK;
 SQL
 )
   if grep -qF "$PESAN" <<<"$out" && grep -qx 'SISA=0' <<<"$out"; then echo "[ OK ] aturan 2: INSERT akun palsu ditolak trigger"
-  else echo "[FAIL] aturan 2: INSERT akun palsu TIDAK ditolak"; sed 's/^/       /' <<<"$out" | grep -v '^ *$' | head -5; gagal=1; fi
+  else echo "[FAIL] aturan 2: INSERT akun palsu tidak ditolak"; sed 's/^/       /' <<<"$out" | grep -v '^ *$' | head -5; gagal=1; fi
   qd "$DB" "DELETE FROM users WHERE username='svc_uji_l3_$$'" 2>/dev/null
   # aturan 3: beri satu akun non-admin peran Journal Manager di dalam transaksi, cek catatan audit, lalu ROLLBACK
   ug=$(qd "$DB" "SELECT user_group_id FROM user_groups WHERE role_id IN (16,1) ORDER BY role_id DESC, user_group_id LIMIT 1")

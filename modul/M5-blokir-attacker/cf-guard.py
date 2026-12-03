@@ -49,7 +49,9 @@ Konfigurasi /etc/bodyguard/cloudflare.env (root:root 600):
 
 import argparse
 import collections
+import contextlib
 import csv
+import fcntl
 import glob
 import gzip
 import hashlib
@@ -166,6 +168,21 @@ def save_state(s):
     os.replace(tmp, STATE)
 
 
+LOCK = STATE_DIR + "/state.lock"
+
+
+@contextlib.contextmanager
+def kunci_state():
+    """TAMBAL-CFGUARD-CEPAT: satu penulis state pada satu waktu (poll, approve, block, remove, run --apply)."""
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    with open(LOCK, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def nets(lines):
     out = []
     for l in lines:
@@ -242,11 +259,19 @@ class CF(object):
                                "; ".join(clean(e.get("message"), 150) for e in r.get("errors", []))))
         return r
 
-    def list_id(self):
+    def list_info(self):
+        """(id, jumlah entri) list IP dalam SATU panggilan API."""
         for l in self.call("GET", "/accounts/%s/rules/lists" % self.env["CF_ACCOUNT_ID"]).get("result", []):
             if l.get("name") == self.env["CF_LIST_NAME"] and l.get("kind") == "ip":
-                return l["id"]
+                try:
+                    n = int(l.get("num_items"))
+                except (TypeError, ValueError):
+                    n = None
+                return l["id"], n
         raise RuntimeError("list IP '%s' tidak ada" % self.env["CF_LIST_NAME"])
+
+    def list_id(self):
+        return self.list_info()[0]
 
     def list_items(self, lid):
         items, cur = [], None
@@ -334,11 +359,65 @@ class TG(object):
         return kirim(text, chat)
 
 
+BG_DB = "/var/lib/bodyguard/state.db"
+GERBANG_AKTIF = ("QUEUED", "SENDING", "PENDING", "APPROVED", "EXECUTING")
+
+
+def status_gerbang():
+    """TAMBAL-CFGUARD-V3: pending_id -> status permintaan di gerbang SOC-IR (state.db dibaca read-only). None bila tidak terbaca."""
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:%s?mode=ro" % BG_DB, uri=True, timeout=5)
+        try:
+            rows = c.execute("SELECT status, action_json FROM approvals WHERE action_kind='CF_APPROVE' AND created_at > ?",
+                             (now() - PENDING_TTL - 3600,)).fetchall()
+        finally:
+            c.close()
+    except Exception:
+        return None
+    out = {}
+    for s, aj in rows:
+        try:
+            out[json.loads(aj)["params"]["pending_id"]] = s
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def rapikan_pending(st, sg=None):
+    """Buang usulan yang di gerbang sudah DITOLAK/KEDALUWARSA/GAGAL, supaya /pending jujur dan /blok bisa mengajukan ulang.
+    Ditolak lewat tombol = sama dengan 'cf-guard.py reject' (tidak diusulkan otomatis lagi selama 30 hari)."""
+    sg = status_gerbang() if sg is None else sg
+    if not sg:
+        return sg
+    for rid, p in list(st["pending"].items()):
+        s = sg.get(rid)
+        if s is None or s in GERBANG_AKTIF:
+            continue
+        del st["pending"][rid]
+        if s == "REJECTED" and p["kind"] in ("ip", "path"):
+            st["rejected"][p["value"]] = now()
+        log("usulan %s (%s %s) selesai di gerbang: %s" % (rid, p["kind"], p["value"], s))
+    return sg
+
+
 def ajukan(env, st, kind, value, info):
     """Usulan T2 -> SATU gerbang persetujuan (SOC-IR). Tombol, HMAC, nonce, TTL, dan freeze ditangani gerbang.
     Setelah disetujui, gerbang memanggil 'bg-root cf-approve' yang menjalankan 'cf-guard.py approve <id>'."""
-    if any(p["value"] == value and p["kind"] == kind for p in st["pending"].values()):
-        return None
+    sg = rapikan_pending(st)
+    for old, p in list(st["pending"].items()):
+        if p["value"] == value and p["kind"] == kind:
+            if sg:                           # status pasti dari gerbang
+                masih = sg.get(old) in GERBANG_AKTIF
+            else:                            # gerbang tidak terbaca: perkiraan dari umur tombol
+                masih = p.get("gerbang") in ("QUEUED", "DUPLICATE") and now() - p["ts"] < APPROVAL_TTL
+            if masih:
+                return old                   # tombolnya masih berlaku di bot persetujuan
+            # tidak pernah sampai ke bot persetujuan, sudah ditolak, atau kedaluwarsa: ajukan ulang
+            log("usulan lama %s (%s %s, gerbang %s) diajukan ulang" % (old, kind, value,
+                                                                     (sg or {}).get(old) or p.get("gerbang")))
+            del st["pending"][old]
+            break
     rid = secrets.token_hex(6)
     st["pending"][rid] = {"kind": kind, "value": value, "info": clean(info, 200), "ts": int(now())}
     argv = shlex.split(env.get("CG_GERBANG") or GERBANG_BAWAAN) + [
@@ -348,7 +427,17 @@ def ajukan(env, st, kind, value, info):
         out = r.stdout.decode("utf-8", "replace").strip()
         if r.returncode != 0:
             raise RuntimeError("rc=%d %s" % (r.returncode, clean(r.stderr.decode("utf-8", "replace"), 150)))
-        log("DIAJUKAN ke persetujuan admin: %s %s (id %s) %s" % (kind, value, rid, clean(out, 120)))
+        try:
+            status = json.loads(out.splitlines()[-1]).get("status", "?")
+        except (ValueError, IndexError, AttributeError):
+            status = "?"
+        st["pending"][rid]["gerbang"] = status
+        if status in ("DRYRUN", "OBSERVED"):
+            # SOC-IR belum mode enforce: permintaan hanya dicatat, tombol TIDAK dikirim ke bot persetujuan
+            log("DICATAT saja (SOC-IR mode %s, tombol tidak dikirim): %s %s (id %s). Terapkan dari konsol bila perlu: "
+                "cf-guard.py approve %s" % (status, kind, value, rid, rid))
+        else:
+            log("DIAJUKAN ke persetujuan admin: %s %s (id %s) %s" % (kind, value, rid, clean(out, 120)))
     except (OSError, subprocess.SubprocessError, RuntimeError) as e:
         log("PERINGATAN jalur persetujuan admin tidak terjangkau (%s). Usulan %s tetap tersimpan; putuskan dari konsol: "
             "cf-guard.py approve %s / reject %s" % (clean(e, 150), value, rid, rid))
@@ -474,19 +563,40 @@ def plan(env, cf, st, rules):
     return src, ips_auto, ips_ask, paths_auto, paths_ask, skip, len(waf)
 
 
-def apply_changes(env, cf, st, add_ips, add_paths, reason, ttl_ip=None):
-    """add_ips: {value: info}; add_paths: {path: info}. Sinkron list + PATCH rule. ttl_ip (detik) menimpa CG_IP_TTL_DAYS."""
-    lid = cf.list_id()
+def info_list(cf, st, cepat):
+    """(id, jumlah entri) list IP. cepat=True: pakai catatan di state (umur < 6 jam) -> tanpa panggilan API.
+    run --apply (tiap 6 jam) selalu membaca ulang dari Cloudflare, jadi catatan ini tidak pernah basi lama."""
+    c = st.get("cf_list") or {}
+    if cepat and c.get("id") and now() - c.get("ts", 0) < 6 * 3600:
+        return c["id"], c.get("n")
+    lid, n = cf.list_info()
+    st["cf_list"] = {"id": lid, "n": n, "ts": now()}
+    return lid, n
+
+
+def apply_changes(env, cf, st, add_ips, add_paths, reason, ttl_ip=None, sync_rule=True):
+    """add_ips: {value: info}; add_paths: {path: info}. Sinkron list + PATCH rule. ttl_ip (detik) menimpa CG_IP_TTL_DAYS.
+    sync_rule=False (setujui/T1 blokir IP saja): aturan tidak dibaca/di-PATCH karena isinya tidak berubah."""
+    lid, n_items = info_list(cf, st, not sync_rule)
     if ttl_ip is None:
         ttl_ip = int(env.get("CG_IP_TTL_DAYS") or 0) * 86400
     ttl_path = int(env.get("CG_PATH_TTL_DAYS") or 0) * 86400
     if add_ips:
-        make_room(env, cf, st, lid, len(add_ips))
-        cf.add_items(lid, [{"ip": v, "comment": ("%s %s %s" % (TAG, day(), i))[:500]} for v, i in sorted(add_ips.items())])
+        make_room(env, cf, st, lid, len(add_ips), n_items)
+        try:
+            cf.add_items(lid, [{"ip": v, "comment": ("%s %s %s" % (TAG, day(), i))[:500]} for v, i in sorted(add_ips.items())])
+        except RuntimeError:
+            st.pop("cf_list", None)          # mungkin list berubah: panggilan berikutnya membaca ulang
+            raise
+        if (st.get("cf_list") or {}).get("n") is not None:
+            st["cf_list"]["n"] += len(add_ips)
         for v, i in add_ips.items():
             st["ips"][v] = {"added": now(), "expires": now() + ttl_ip if ttl_ip else None, "info": i, "by": reason}
     for p, i in add_paths.items():
         st["paths"][p] = {"added": now(), "expires": now() + ttl_path if ttl_path else None, "info": i, "by": reason}
+    if not sync_rule and not add_paths:
+        log("TERAPKAN (%s): +%d IP (aturan tidak berubah)" % (reason, len(add_ips)))
+        return
     expr, kept = build_expr(env, st["paths"])
     for p in [p for p in st["paths"] if p not in kept]:
         log("PANGKAS path tertua (ruang ekspresi): %s" % p)
@@ -499,11 +609,13 @@ def apply_changes(env, cf, st, add_ips, add_paths, reason, ttl_ip=None):
     log("TERAPKAN (%s): +%d IP, +%d path, rule %d karakter" % (reason, len(add_ips), len(add_paths), len(expr)))
 
 
-def make_room(env, cf, st, lid, incoming):
+def make_room(env, cf, st, lid, incoming, n_items=None):
     """Buang entri cg tertua HANYA bila list akan melewati 95% kapasitas. Entri manual (non-cg) tidak disentuh."""
     cap = int(env.get("CG_LIST_MAX") or 10000)
-    items = cf.list_items(lid)
     limit = int(cap * LIST_FULL_RATIO)
+    if n_items is not None and n_items + incoming <= limit:
+        return                      # jumlah dari list_info cukup: tidak perlu membaca seluruh isi list (lambat)
+    items = cf.list_items(lid)
     over = len(items) + incoming - limit
     if over <= 0:
         return
@@ -576,15 +688,17 @@ def cmd_run(env, a):
         print("\nDRY-RUN: tidak ada yang diubah. Tambah --apply.")
         expire(env, cf, st, False)
         return
-    expire(env, cf, st, True)
-    if ia or pa:
-        apply_changes(env, cf, st, ia, pa, "otomatis")
-        tg.send("cf-guard: otomatis diblokir %d IP, %d path.\n%s" % (len(ia), len(pa), "\n".join(
-            "- %s  %s" % (clean(k, 50), v) for k, v in list(ia.items())[:15] + list(pa.items())[:10])))
-    for kind, d in (("ip", iq), ("path", pq)):
-        for v, info in list(d.items())[:10]:
-            ajukan(env, st, kind, v, info)
-    save_state(st)
+    with kunci_state():
+        st = load_state()
+        expire(env, cf, st, True)
+        if ia or pa:
+            apply_changes(env, cf, st, ia, pa, "otomatis")
+            tg.send("cf-guard: otomatis diblokir %d IP, %d path.\n%s" % (len(ia), len(pa), "\n".join(
+                "- %s  %s" % (clean(k, 50), v) for k, v in list(ia.items())[:15] + list(pa.items())[:10])))
+        for kind, d in (("ip", iq), ("path", pq)):
+            for v, info in list(d.items())[:10]:
+                ajukan(env, st, kind, v, info)
+        save_state(st)
 
 
 # ---------------------------------------------------------------- bot SOC interaktif (satu poller untuk bot SOC)
@@ -601,10 +715,10 @@ IP_IN_RE = re.compile(r"\A[0-9A-Fa-f:.]{2,45}\Z")
 
 def help_text():
     return ("Bot SOC kampus.\n\n"
-            "Perintah (klik untuk menjalankan):\n" + "\n".join("/%s - %s" % c for c in BOT_CMDS) +
-            "\n\nAngka/huruf setelah /ip_ dan /blok_ adalah Attack ID (kode pendek IP), klik saja.\n"
-            "Blokir dan lepas blokir diajukan ke persetujuan admin (tombol di bot persetujuan). "
-            "Unfreeze hanya dari konsol server.")
+            "Perintah (ketuk untuk menjalankan):\n" + "\n".join("/%s - %s" % c for c in BOT_CMDS) +
+            "\n\nKode setelah /ip_ dan /blok_ adalah kode pendek IP, cukup diketuk.\n"
+            "Blokir dan lepas blokir harus disetujui admin lewat tombol di bot persetujuan. "
+            "FREEZE hanya bisa dicabut dari konsol server.")
 
 
 def attack_id(key, ip):
@@ -695,17 +809,19 @@ class Bot(object):
         if m2:
             head, arg = "/" + m2.group(1), m2.group(2)
         self.refresh(st)
+        if head in ("/pending", "/status", "/ringkas"):
+            rapikan_pending(st)
         approver = uid in self.tg.approvers
         if head in ("/start", "/help"):
             return self.reply(chat, help_text())
         if head == "/ringkas":
             if not self.rows:
-                return self.reply(chat, "Belum ada data ip-report (/root/ip-behavior-*.csv).")
+                return self.reply(chat, "Belum ada data ip-report (/root/ip-behavior-*.csv). ip-report.sh berjalan tiap pagi 05:20.")
             lab = collections.Counter(r.get("label", "?") for r in self.ranked() if r["skor"] >= 50)
             top = self.ranked()[:10]
             age = (now() - os.path.getmtime(self.src)) / 3600
-            txt = ("RINGKASAN SERANGAN (data %s, %.0f jam lalu)\n\nKategori (IP skor>=50):\n%s\n\nTop 10 IP:\n%s\n\n"
-                   "Blokir aktif cf-guard: %d IP, %d path. Menunggu persetujuan: %d.\nDetail: klik /ip_... ; laporan AI: /laporan") % (
+            txt = ("Ringkasan serangan (data %s, %.0f jam lalu)\n\nJenis serangan (IP dengan skor 50 ke atas):\n%s\n\n10 IP teratas:\n%s\n\n"
+                   "Diblokir cf-guard: %d IP, %d path. Menunggu persetujuan: %d.\nRincian IP: ketuk /ip_... Laporan AI: /laporan") % (
                 os.path.basename(self.src), age, "\n".join("  %3d  %s" % (n, clean(k, 40)) for k, n in lab.most_common(8)) or "  -",
                 "\n".join("%d. %s" % (i + 1, self.line(r, st)) for i, r in enumerate(top)) or "-",
                 len(st["ips"]), len(st["paths"]), len(st["pending"]))
@@ -714,70 +830,84 @@ class Bot(object):
             n = int(arg) if arg.strip().isdigit() else 10
             n = max(1, min(n, 30))
             top = self.ranked()[:n]
-            return self.reply(chat, "TOP %d IP\n\n%s" % (n, "\n".join("%d. %s" % (i + 1, self.line(r, st)) for i, r in enumerate(top)) or "-"))
+            return self.reply(chat, "%d IP teratas\n\n%s" % (n, "\n".join("%d. %s" % (i + 1, self.line(r, st)) for i, r in enumerate(top)) or "-"))
         if head == "/ip":
             ip = self.resolve(arg)
             if not ip:
-                return self.reply(chat, "Format: /ip 1.2.3.4 atau klik /ip_kode dari /ringkas. Alamat harus utuh (bukan 1.2.3. atau CIDR).")
+                return self.reply(chat, "Tulis /ip 1.2.3.4 atau ketuk /ip_kode dari /ringkas. Alamatnya harus utuh (bukan 1.2.3. atau CIDR).")
             r = self.rows.get(ip)
             aid = attack_id(self.tg.key, ip)
             b = self.blocked(st, ip)
             if not r:
-                return self.reply(chat, "%s (ID %s)\nTidak ada di data ip-report terakhir.%s\n%s" % (
-                    ip, aid, " Status: DIBLOKIR." if b else "", "/unblok_%s" % aid if b else "/blok_%s" % aid))
-            txt = ("IP %s  (Attack ID %s)\nSkor: %d | Label: %s\nISP: %s | AbuseIPDB: %s\nRequest: %s | aktif %s s/d %s\n"
-                   "Kategori: recon %s, injeksi %s, login %s, xmlrpc %s, unggah %s, admin %s, php_data %s, webshell %s (sukses %s)\n"
+                return self.reply(chat, "%s (kode %s)\nTidak ada di data ip-report terakhir.%s\n%s" % (
+                    ip, aid, " Sedang diblokir." if b else "", "/unblok_%s" % aid if b else "/blok_%s" % aid))
+            txt = ("IP %s (kode %s)\nSkor %d · %s\nISP: %s · AbuseIPDB: %s\nPermintaan: %s · aktif %s s/d %s\n"
+                   "Rincian: recon %s, injeksi %s, login %s, xmlrpc %s, unggah %s, admin %s, php_data %s, webshell %s (berhasil %s)\n"
                    "Akun: %s\nSaran: %s\nStatus: %s\n\n%s") % (
                 ip, aid, r["skor"], clean(r.get("label"), 40), clean(r.get("isp"), 40), r.get("abuse") or "-",
                 r.get("request"), clean(r.get("pertama"), 22), clean(r.get("terakhir"), 22),
                 r.get("recon"), r.get("injeksi"), r.get("login"), r.get("xmlrpc"), r.get("unggah"), r.get("admin"),
                 r.get("php_data"), r.get("webshell"), r.get("webshell_sukses"), clean(r.get("akun") or "-", 120),
-                clean(r.get("saran"), 120), "DIBLOKIR di Cloudflare" if b else "belum diblokir",
+                clean(r.get("saran"), 120), "sedang diblokir di Cloudflare" if b else "belum diblokir",
                 ("Lepas blokir: /unblok_%s" % aid) if b else ("Blokir: /blok_%s" % aid))
             return self.reply(chat, txt)
         if head in ("/blok", "/unblok"):
             if not approver:
-                return self.reply(chat, "Hanya approver yang boleh memblokir/melepas blokir.")
+                return self.reply(chat, "Hanya approver yang boleh memblokir atau melepas blokir.")
             ip = self.resolve(arg)
             if not ip:
-                return self.reply(chat, "Format: %s 1.2.3.4 (alamat utuh satu IP; tanpa titik di akhir, tanpa CIDR)." % head)
+                return self.reply(chat, "Tulis %s 1.2.3.4 (satu alamat IP utuh, tanpa titik di akhir dan tanpa CIDR)." % head)
             if os.path.exists(FREEZE):
-                return self.reply(chat, "FREEZE aktif. Tidak ada perubahan sampai unfreeze dari konsol.")
+                return self.reply(chat, "FREEZE sedang aktif, jadi tidak ada perubahan sampai dicabut dari konsol server.")
             v = list_value(ip)
             warn = ""
             if head == "/blok":
                 if in_nets(ip, whitelist()):
-                    return self.reply(chat, "DITOLAK: %s termasuk whitelist (kantor/server/Cloudflare/privat)." % ip)
+                    return self.reply(chat, "Ditolak: %s ada di daftar putih (kantor, server, Cloudflare, atau jaringan privat)." % ip)
                 if v in st["ips"]:
                     return self.reply(chat, "%s sudah diblokir." % v)
                 r = self.rows.get(ip, {})
                 warn = ""
                 if (r.get("saran") or "").startswith("JANGAN"):
-                    warn = "\nPERINGATAN: IP seluler/CGNAT, dipakai banyak orang. Blokir berdampak ke pengguna lain.\n"
+                    warn = "\nPerhatian: ini IP seluler (CGNAT) yang dipakai banyak orang, jadi blokir ikut mengenai pengguna lain.\n"
                 kind, info = "ip", "manual /blok oleh %s: skor %s %s" % (uid, r.get("skor", "-"), clean(r.get("label", ""), 30))
-                title = "KONFIRMASI BLOKIR %s%s\n%s\nDampak: semua akses dari %s ke situs kampus diblokir Cloudflare (permanen sampai /unblok)." % (
+                title = "Blokir %s%s\n%s\nSemua akses dari %s ke situs kampus akan ditolak Cloudflare sampai dilepas dengan /unblok." % (
                     v, " (/64)" if ":" in ip else "", warn, v)
             else:
                 if v not in st["ips"]:
                     return self.reply(chat, "%s tidak ada di daftar blokir cf-guard." % v)
                 kind, info = "unip", "manual /unblok oleh %s" % uid
-                title = "LEPAS BLOKIR %s" % v
+                title = "Lepas blokir %s" % v
             rid = ajukan(self.env, st, kind, v, info + (" " + warn.strip() if warn else ""))
-            return self.reply(chat, "%s\nDiajukan ke persetujuan admin (id %s). Tombol Setujui/Tolak muncul di bot persetujuan, "
-                                    "berlaku 30 menit." % (title, rid or "sudah ada"))
+            g = (st["pending"].get(rid) or {}).get("gerbang", "?") if rid else "?"
+            if g in ("DRYRUN", "OBSERVED"):
+                return self.reply(chat, "%s\nSOC-IR masih mode %s, jadi tombol Setujui/Tolak tidak dikirim dan usulan hanya "
+                                        "dicatat (id %s). Kalau perlu diblokir sekarang, setujui dari konsol server:\n"
+                                        "sudo python3 /var/opt/script/tools/cf-guard.py approve %s" % (
+                                            title, "dry-run" if g == "DRYRUN" else "observe", rid, rid))
+            if g == "SUPPRESSED":
+                return self.reply(chat, "%s\nUsulan yang sama baru saja ditolak atau kedaluwarsa, jadi tombolnya tidak "
+                                        "dikirim lagi (id %s). Kalau tetap perlu, setujui dari konsol server:\n"
+                                        "sudo python3 /var/opt/script/tools/cf-guard.py approve %s" % (title, rid, rid))
+            if g == "?":
+                return self.reply(chat, "%s\nUsulan tersimpan (id %s), tetapi bot persetujuan tidak menjawab. "
+                                        "Cek dengan: systemctl status bodyguard-gatekeeper. Putuskan dari konsol: "
+                                        "cf-guard.py approve %s atau reject %s" % (title, rid or "-", rid or "-", rid or "-"))
+            return self.reply(chat, "%s\nMenunggu persetujuan admin (id %s). Tombol Setujui/Tolak sudah dikirim ke bot "
+                                    "persetujuan dan berlaku 30 menit." % (title, rid))
         if head == "/aktif":
             ips = sorted(st["ips"].items(), key=lambda kv: -kv[1]["added"])[:30]
-            return self.reply(chat, "BLOKIR AKTIF: %d IP, %d path\n\n%s\n\nPath:\n%s" % (
+            return self.reply(chat, "Blokir aktif: %d IP, %d path\n\n%s\n\nPath:\n%s" % (
                 len(st["ips"]), len(st["paths"]),
                 "\n".join("%s  %s  /unblok_%s" % (v, day(d["added"]), attack_id(self.tg.key, v.split("/")[0])) for v, d in ips) or "-",
                 "\n".join(sorted(st["paths"])[:20]) or "-"))
         if head == "/pending":
-            return self.reply(chat, "MENUNGGU PERSETUJUAN: %d\n%s" % (len(st["pending"]), "\n".join(
+            return self.reply(chat, "Menunggu persetujuan: %d\n%s" % (len(st["pending"]), "\n".join(
                 "- %s %s (%s)" % (p["kind"], p["value"], clean(p["info"], 60)) for p in st["pending"].values()) or "-"))
         if head == "/laporan":
             fs = sorted(glob.glob("/var/log/soc_ir/laporan-*.txt"))
             if not fs:
-                return self.reply(chat, "Belum ada laporan soc_ir.")
+                return self.reply(chat, "Belum ada laporan soc_ir (dibuat tiap 6 jam).")
             return self.reply(chat, "%s\n\n%s" % (os.path.basename(fs[-1]), open(fs[-1], errors="replace").read()[:3600]))
         if head == "/status":
             last = ""
@@ -785,16 +915,16 @@ class Bot(object):
                 last = "\n".join(open(LOG).read().splitlines()[-5:])
             except OSError:
                 pass
-            return self.reply(chat, "STATUS cf-guard\nFREEZE: %s\nBlokir: %d IP, %d path\nPending: %d\nData ip-report: %s\n\nLog terakhir:\n%s" % (
-                "AKTIF" if os.path.exists(FREEZE) else "tidak", len(st["ips"]), len(st["paths"]), len(st["pending"]),
+            return self.reply(chat, "Status cf-guard\nFREEZE: %s\nDiblokir: %d IP, %d path\nMenunggu persetujuan: %d\nData ip-report: %s\n\n5 baris log terakhir:\n%s" % (
+                "aktif" if os.path.exists(FREEZE) else "tidak", len(st["ips"]), len(st["paths"]), len(st["pending"]),
                 os.path.basename(self.src or "-"), clean(last, 900)))
         if head == "/freeze":
             if not approver:
-                return self.reply(chat, "Hanya approver.")
+                return self.reply(chat, "Hanya approver yang boleh menyalakan FREEZE.")
             bekukan("Telegram bot SOC oleh %s: %s" % (uid, clean(arg, 100)))
-            return self.reply(chat, "FREEZE AKTIF untuk semua modul (cf-guard, SOC-IR T1/T2, M3 --auto). "
-                                    "Cabut hanya dari konsol: freeze.sh off \"alasan\"")
-        return self.reply(chat, "Perintah tidak dikenal. Ketik /help")
+            return self.reply(chat, "FREEZE aktif untuk semua modul (cf-guard, SOC-IR T1/T2, M3 --auto). "
+                                    "Mencabutnya hanya dari konsol server: freeze.sh off \"alasan\"")
+        return self.reply(chat, "Perintah tidak dikenal. Ketik /help untuk melihat daftar perintah.")
 
 
 def do_remove(env, st, v):
@@ -804,8 +934,16 @@ def do_remove(env, st, v):
         cf.patch_rule(build_expr(env, st["paths"])[0])
     else:
         val = list_value(v.split("/")[0]) if "/" in v and ":" in v else list_value(v) if "/" not in v else v
-        lid = cf.list_id()
-        cf.del_items(lid, [i["id"] for i in cf.list_items(lid) if i.get("ip") == val])
+        lid = info_list(cf, st, True)[0]
+        try:
+            items = cf.list_items(lid)
+        except RuntimeError:
+            st.pop("cf_list", None)
+            raise
+        ids = [i["id"] for i in items if i.get("ip") == val]
+        cf.del_items(lid, ids)
+        if ids and (st.get("cf_list") or {}).get("n") is not None:
+            st["cf_list"]["n"] -= len(ids)
         st["ips"].pop(val, None)
     st["rejected"][v] = now()
     log("REMOVE: %s" % v)
@@ -822,26 +960,32 @@ def cmd_poll(env, a):
         log("setMyCommands: %s" % e)
     end = now() + (10 ** 9 if a.loop else 50)
     while now() < end:
-        st = load_state()
         try:
-            ups = tg.call("getUpdates", {"offset": st["tg_offset"], "timeout": 25,
+            ups = tg.call("getUpdates", {"offset": load_state()["tg_offset"], "timeout": 25,
                                          "allowed_updates": ["message"]}, timeout=40) or []
         except RuntimeError as e:
             log("poll: %s" % e)
             time.sleep(10)
             continue
-        for u in ups:
-            st["tg_offset"] = u["update_id"] + 1
-            if u.get("message"):
-                try:
-                    bot.handle(st, u["message"])
-                except Exception as e:  # satu pesan buruk tidak boleh mematikan bot
-                    log("bot: galat %s: %s" % (e.__class__.__name__, clean(e, 150)))
-        save_state(st)
+        if not ups:
+            continue
+        with kunci_state():
+            st = load_state()           # baca ulang: approve/block mungkin baru saja mengubah state
+            for u in ups:
+                st["tg_offset"] = u["update_id"] + 1
+                if u.get("message"):
+                    try:
+                        bot.handle(st, u["message"])
+                    except Exception as e:  # satu pesan buruk tidak boleh mematikan bot
+                        log("bot: galat %s: %s" % (e.__class__.__name__, clean(e, 150)))
+            save_state(st)
 
 
 def cmd_status(env, a):
-    st = load_state()
+    with kunci_state():
+        st = load_state()
+        rapikan_pending(st)
+        save_state(st)
     print("FREEZE: %s" % ("AKTIF" if os.path.exists(FREEZE) else "tidak"))
     print("\n== IP aktif (%d)" % len(st["ips"]))
     for v, d in sorted(st["ips"].items(), key=lambda kv: kv[1]["added"]):
@@ -880,17 +1024,25 @@ def cmd_block(env, a):
         hasil({"ok": False, "galat": "IP termasuk daftar putih"}, 3)
     if not 60 <= a.ttl <= 86400:
         hasil({"ok": False, "galat": "ttl harus 60..86400 detik"}, 3)
-    st = load_state()
-    v = list_value(ip)
-    if v in st["ips"]:
-        hasil({"ok": True, "ip": v, "status": "sudah diblokir", "rollback": "cf-guard.py remove %s" % v})
-    cf = CF(env)
-    apply_changes(env, cf, st, {v: "T1 %s ttl%ds" % (clean(a.oleh, 30), a.ttl)}, {}, "t1:%s" % clean(a.oleh, 30), ttl_ip=a.ttl)
-    save_state(st)
+    with kunci_state():
+        st = load_state()
+        v = list_value(ip)
+        if v in st["ips"]:
+            hasil({"ok": True, "ip": v, "status": "sudah diblokir", "rollback": "cf-guard.py remove %s" % v})
+        cf = CF(env)
+        apply_changes(env, cf, st, {v: "T1 %s ttl%ds" % (clean(a.oleh, 30), a.ttl)}, {}, "t1:%s" % clean(a.oleh, 30),
+                      ttl_ip=a.ttl, sync_rule=False)
+        save_state(st)
     hasil({"ok": True, "ip": v, "ttl": a.ttl, "expires_at": int(now()) + a.ttl, "rollback": "cf-guard.py remove %s" % v})
 
 
 def cmd_decide(env, a, setuju):
+    """Keputusan atas usulan T2 (di bawah kunci state)."""
+    with kunci_state():
+        return _cmd_decide(env, a, setuju)
+
+
+def _cmd_decide(env, a, setuju):
     """Keputusan atas usulan T2. 'approve' hanya dipanggil gerbang setelah tombol sah, atau admin di konsol."""
     if not RID_RE.match(a.id):
         hasil({"ok": False, "galat": "id tidak valid"}, 2)
@@ -914,7 +1066,7 @@ def cmd_decide(env, a, setuju):
         else:
             add = {p["value"]: "%s disetujui %s" % (p["info"], clean(a.oleh, 40))}
             apply_changes(env, CF(env), st, add if p["kind"] == "ip" else {}, add if p["kind"] == "path" else {},
-                          "disetujui:%s" % clean(a.oleh, 40))
+                          "disetujui:%s" % clean(a.oleh, 40), sync_rule=False)
             rollback = "cf-guard.py remove %s" % p["value"]
     except RuntimeError as e:
         st["pending"][a.id] = p
@@ -937,9 +1089,10 @@ def cmd_rollback(env, a):
 
 
 def cmd_remove(env, a):
-    st = load_state()
-    do_remove(env, st, a.value)
-    save_state(st)
+    with kunci_state():
+        st = load_state()
+        do_remove(env, st, a.value)
+        save_state(st)
 
 
 def main():

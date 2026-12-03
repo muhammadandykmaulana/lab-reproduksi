@@ -114,8 +114,8 @@ misc_backup_dir = backup_dir / "misc"
 php_backup_dir = backup_dir / "php_config"
 today_str = os.environ.get("BACKUP_DATE") or datetime.datetime.now().strftime("%Y_%m_%d")
 
-backup_web_dir = Path("/var/opt/BACKUP/web")
-backup_db_dir = Path("/var/opt/BACKUP/DB")
+backup_web_dir = Path(cfg("BACKUP_WEB_DIR", "/var/opt/BACKUP/web"))
+backup_db_dir = Path(cfg("BACKUP_DB_DIR", "/var/opt/BACKUP/DB"))
 LOCK_FILE = "/var/run/backup_vps.lock"
 
 nginx_files = {
@@ -137,13 +137,12 @@ if cfg("BIND_ZONE_FILE"):
 rclone_files = {"rclone.conf": "/root/.config/rclone/rclone.conf"}
 
 # Jangan salin ke staging /var/opt:
-#  - BACKUP/web & BACKUP/DB : sudah dikirim terpisah
+#  - BACKUP (web, DB, vps)  : sudah dikirim terpisah; BACKUP/vps adalah folder staging ini sendiri
 #  - supabase-project       : data Postgres hidup (tidak konsisten & sangat besar).
 #                             Dibackup dengan benar lewat dump_supabase_db() + sync storage.
 #  - supabase               : clone repo github supabase/supabase (bisa diunduh ulang).
 VAR_OPT_SKIP = (
-    "/var/opt/BACKUP/web",
-    "/var/opt/BACKUP/DB",
+    "/var/opt/BACKUP",
     "/var/opt/supabase-project",
     "/var/opt/supabase",
 )
@@ -161,8 +160,17 @@ SENT, FAILED, SKIPPED, WARNINGS = [], [], [], []
 # --------------------------------------------------------------------------- #
 # Telegram
 # --------------------------------------------------------------------------- #
-NOTIFY_RUN = os.environ.get("NOTIFY_RUN", str(Path(__file__).resolve().parent / "notify-run.sh"))
-BACKUP_VERIFY = os.environ.get("BACKUP_VERIFY", str(Path(__file__).resolve().parent / "backup-verify.sh"))
+def _cari_alat(nama):
+    """Alat pendamping dicari di folder skrip ini dulu, lalu di folder tools lab. Di server backup_vps.py
+    dijalankan dari /var/opt/script/backup/, sedangkan notify-run.sh dan backup-verify.sh ada di tools."""
+    for d in (Path(__file__).resolve().parent, Path("/var/opt/script/tools")):
+        if (d / nama).is_file():
+            return str(d / nama)
+    return str(Path(__file__).resolve().parent / nama)
+
+
+NOTIFY_RUN = os.environ.get("NOTIFY_RUN") or _cari_alat("notify-run.sh")
+BACKUP_VERIFY = os.environ.get("BACKUP_VERIFY") or _cari_alat("backup-verify.sh")
 
 
 def send_message(text):
@@ -227,7 +235,7 @@ def send_file(path, allow_split=False):
     if size <= MAX_BYTES:
         return curl_upload(path)
     if not allow_split:
-        SKIPPED.append(f"{path.name} ({size / 1024 ** 3:.2f} GB)")
+        SKIPPED.append(f"{path.name} ({size / 1024 ** 3:.2f} GB)" if size >= 1024 ** 3 else f"{path.name} ({size / 1024 ** 2:.0f} MB)")
         print(f"Dilewati (melebihi batas Telegram): {path.name}", flush=True)
         return False
     tmp = backup_dir / "_split_tmp"
@@ -322,17 +330,28 @@ def backup_files():
         raise RuntimeError("config WAJIB tidak ditemukan: " + ", ".join(errors))
 
 
+def _dilewati(path):
+    """True bila folder ini (atau induknya) tidak boleh ikut disalin ke staging /var/opt."""
+    path = os.path.realpath(path)
+    lewati = list(VAR_OPT_SKIP) + ["/var/opt/BACKUP", os.path.realpath(backup_dir)]
+    return any(path == s or path.startswith(s.rstrip("/") + "/") for s in lewati)
+
+
 def backup_var_opt():
-    for root, _dirs, files in os.walk("/var/opt"):
-        if any(root.startswith(s) for s in VAR_OPT_SKIP):
-            continue
+    # Folder backup (termasuk BACKUP_VPS_DIR sendiri yang bawaannya ada di /var/opt/BACKUP/vps) dan folder .git
+    # tidak ikut: tanpa ini staging menyalin dirinya sendiri berulang sampai nama berkas terlalu panjang.
+    for root, dirs, files in os.walk("/var/opt"):
+        dirs[:] = [d for d in dirs if d != ".git" and not _dilewati(os.path.join(root, d))]
         for name in files:
             src = Path(root) / name
             if src.is_symlink() or not src.is_file():  # lewati socket/fifo/symlink
                 continue
             dst = var_opt_backup_dir / src.relative_to("/var/opt")
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            try:
+                shutil.copy2(src, dst)
+            except OSError as exc:  # satu berkas yang hilang/terkunci saat disalin tidak menggagalkan tahap
+                WARNINGS.append(f"/var/opt: {src} tidak tersalin ({exc.__class__.__name__})")
 
 
 def copy_sql_backups():
@@ -545,7 +564,7 @@ def backup_eprints_docs():
     catatan = (f"rclone copy {EPRINTS_REMOTE} selesai dengan kode {kode} pada "
                f"{datetime.datetime.now():%Y-%m-%d %H:%M}.\n"
                + ("Salinan lengkap.\n" if rc == 0 else
-                  "Salinan MUNGKIN TIDAK LENGKAP: zip ini dibuat dari salinan lokal terakhir. Lihat log: "
+                  "Salinan mungkin tidak lengkap: zip ini dibuat dari salinan lokal terakhir. Lihat log: "
                   f"{log_path}\n"))
     with zipfile.ZipFile(partial, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("_STATUS_SALINAN.txt", catatan)
@@ -637,18 +656,20 @@ def push_to_gitlab():
 def send_backups_in_priority(main_zip):
     # Gambar 3.3: hanya salinan yang lolos verifikasi M4 yang keluar dari server.
     # 1. Backup utama (jika >1.9 GB dipecah otomatis)
-    if lolos_verifikasi(main_zip):
+    gagal_awal = len(FAILED)
+    lolos_zip = lolos_verifikasi(main_zip)
+    if lolos_zip:
         send_file(main_zip, allow_split=True)
     else:
-        send_message(f"⚠️ backup_vps {os.uname().nodename}: zip VPS GAGAL verifikasi M4, tidak dikirim ke tingkat 2.")
+        send_message(f"⚠️ Backup VPS {os.uname().nodename}: zip VPS tidak lolos verifikasi M4, jadi tidak dikirim ke tingkat 2.")
     try:
         harian_ok = subprocess.run([BACKUP_VERIFY, "--lolos-hari-ini"], timeout=60).returncode == 0
     except (OSError, subprocess.SubprocessError):
         harian_ok = False
     if not harian_ok:
-        send_message(f"⚠️ backup_vps {os.uname().nodename}: verifikasi harian dump/zip situs belum PASS, "
-                     "salinan DB dan web TIDAK dikirim ke tingkat 2.")
-        return
+        send_message(f"⚠️ Backup VPS {os.uname().nodename}: verifikasi harian dump dan zip situs belum lolos, "
+                     "jadi salinan DB dan web hari ini tidak dikirim ke tingkat 2.")
+        raise RuntimeError("verifikasi harian M4 belum lolos, salinan DB dan web tidak dikirim")
     # 2. Database hari ini
     if backup_db_dir.exists():
         for f in sorted(backup_db_dir.iterdir()):
@@ -661,6 +682,10 @@ def send_backups_in_priority(main_zip):
                       key=lambda f: f.stat().st_size)
         for f in webs:
             send_file(f)
+    if not lolos_zip:
+        raise RuntimeError("zip VPS tidak lolos verifikasi M4, tidak dikirim")
+    if len(FAILED) > gagal_awal:
+        raise RuntimeError(f"{len(FAILED) - gagal_awal} berkas gagal dikirim ke Telegram")
 
 
 def finalize_zip(zip_file):
@@ -705,7 +730,7 @@ def main():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        send_message("⚠️ backup_vps.py: run sebelumnya masih berjalan, run ini dibatalkan.")
+        send_message("⚠️ Backup VPS dibatalkan: proses backup sebelumnya masih berjalan.")
         return 1
 
     started = time.time()
@@ -721,7 +746,7 @@ def main():
     stage("salin /var/opt", backup_var_opt)
     stage("salin sql-backup", copy_sql_backups)
     if eprints_aktif():
-        stage("eprints dokumen -> lokal + zip", backup_eprints_docs)
+        stage("eprints dokumen ke lokal + zip", backup_eprints_docs)
     zip_file = stage("zip backup VPS", create_zip)
     if zip_file:
         stage("kirim Telegram", send_backups_in_priority, zip_file)
@@ -734,15 +759,15 @@ def main():
     failed = [r for r in RESULTS if not r[1]]
     lines = [f"{'✅' if ok else '❌'} {name} ({dur:.0f}s){(' - ' + msg) if msg else ''}"
              for name, ok, msg, dur in RESULTS]
-    header = "❌ Backup VPS SELESAI DENGAN ERROR" if failed else "✅ Backup VPS selesai"
+    header = "❌ Backup VPS selesai, ada tahap yang gagal" if failed else "✅ Backup VPS selesai"
     summary = [f"{header} {today_str} ({(time.time() - started) / 60:.1f} menit)", *lines,
                f"Terkirim: {len(SENT)} file"]
     if FAILED:
         summary.append("Gagal kirim: " + ", ".join(FAILED))
     if SKIPPED:
-        summary.append("Dilewati (>1.9 GB, tidak muat di Telegram): " + ", ".join(SKIPPED))
+        summary.append("Tidak dikirim karena lebih dari batas Telegram: " + ", ".join(SKIPPED))
     if WARNINGS:
-        summary.append("⚠️ Peringatan: " + "; ".join(WARNINGS))
+        summary += ["⚠️ Peringatan:"] + ["• " + w for w in WARNINGS[:10]] + ([f"• dan {len(WARNINGS) - 10} lainnya"] if len(WARNINGS) > 10 else [])
     send_message("\n".join(summary))
     print("\n".join(summary), flush=True)
     return 1 if failed else 0

@@ -17,10 +17,10 @@ status() {
   for k in TELEGRAM CLOUDFLARE PERSETUJUAN JADWAL; do printf '  %-28s %s\n' "$k" "$(status_get $k | grep . || echo belum)"; done
   printf '  %-28s %s\n' "Baseline berkas" "$([ -s /var/opt/filehash-web-all/baseline.sha256 ] && echo "ada ($(wc -l < /var/opt/filehash-web-all/baseline.sha256) berkas)" || echo belum)"
   printf '  %-28s %s\n' "Baseline database" "$(ls /var/opt/db-integrity/*.admins >/dev/null 2>&1 && echo ada || echo belum)"
-  printf '  %-28s %s\n' "IP admin (IP_KANTOR)" "$(get_kv "$ENV_WI" IP_KANTOR | grep . || echo 'belum diisi -> lab.sh ip-admin')"
+  printf '  %-28s %s\n' "IP admin (IP_KANTOR)" "$(get_kv "$ENV_WI" IP_KANTOR | grep . || echo 'belum diisi, atur dengan: lab.sh ip-admin')"
   printf '  %-28s %s\n' "  IP tetap / DDNS" "$(get_kv "$ENV_WI" IP_KANTOR_TETAP | grep . || echo -) / $(get_kv "$ENV_WI" IP_KANTOR_DDNS | grep . || echo -)"
-  printf '  %-28s %s\n' "Database OJS (OJS_DB)" "$(get_kv "$ENV_WI" OJS_DB | grep . || echo 'belum diisi -> lab.sh ojs-db (skrip memakai nama ojs)')"
-  [ "$(status_get TELEGRAM)" = ok ] || echo "  -> isi token Telegram: sudo bash $DIR/atur-token.sh telegram"
+  printf '  %-28s %s\n' "Database OJS (OJS_DB)" "$(get_kv "$ENV_WI" OJS_DB | grep . || echo 'belum diisi, atur dengan: lab.sh ojs-db (sementara dipakai nama ojs)')"
+  [ "$(status_get TELEGRAM)" = ok ] || echo "  Token Telegram belum diisi: sudo bash $DIR/atur-token.sh telegram"
 }
 
 baseline() {
@@ -62,7 +62,8 @@ jadwal_lepas() {
 sinkron() {  # perbarui folder lab di server dari folder ini (hasil unzip), lalu pasang skrip yang berubah ke $TOOLS
   local pasang=0 hanya="" a
   while [ $# -gt 0 ]; do case "$1" in --pasang) pasang=1; shift;; --hanya) hanya=",${2:-},"; shift 2;; *) galat "opsi tidak dikenal: $1"; return 2;; esac; done
-  judul "Sinkron lab: $DIR  ->  $LAB_TUJUAN  ->  $TOOLS"
+  if [ "$(readlink -f "$DIR")" = "$(readlink -f "$LAB_TUJUAN")" ]; then judul "Sinkron skrip dari folder lab ke $TOOLS"
+  else judul "Sinkron: paket $DIR ke folder lab $LAB_TUJUAN, lalu ke $TOOLS"; fi
   local LEWATI=$ETC_LAB/sinkron-lewati.txt
   if [ ! -f "$LEWATI" ]; then
     mkdir -p "$ETC_LAB"; chmod 700 "$ETC_LAB"
@@ -79,7 +80,7 @@ sinkron() {  # perbarui folder lab di server dari folder ini (hasil unzip), lalu
       && sukses "folder lab diperbarui: $LAB_TUJUAN (sama persis dengan paket baru)"
     [ -d "$bak_lab" ] && { chmod 700 "$TOOLS/.sebelum-sinkron" "$bak_lab"; info "berkas lama di folder lab dipindah ke $bak_lab"; }
     chown -R root:root "$LAB_TUJUAN"; chmod -R go-w "$LAB_TUJUAN"; chmod 750 "$LAB_TUJUAN"
-  else info "dijalankan dari folder lab di server; langsung membandingkan dengan $TOOLS"; fi
+  fi
   local f n t sama=0 beda=() baru=() lewat=() TS bak
   while read -r f; do
     n=$(basename "$f"); t="$TOOLS/$n"
@@ -88,15 +89,13 @@ sinkron() {  # perbarui folder lab di server dari folder ini (hasil unzip), lalu
     elif grep -qxF "$n" "$LEWATI" && [[ $hanya != *",$n,"* ]]; then lewat+=("$n")
     else beda+=("$n"); fi
   done < <(daftar_skrip_di "$LAB_TUJUAN")
-  echo "  sama              : $sama skrip"
-  echo "  berbeda           : ${#beda[@]}  ${beda[*]}"
-  echo "  baru (belum ada)  : ${#baru[@]}  ${baru[*]}"
-  echo "  dipertahankan     : ${#lewat[@]}  ${lewat[*]}  (lihat $LEWATI)"
+  echo "  $sama skrip sama, ${#beda[@]} berubah${beda[*]:+ (${beda[*]})}, ${#baru[@]} baru${baru[*]:+ (${baru[*]})}"
+  [ ${#lewat[@]} -gt 0 ] && echo "  ${#lewat[@]} sengaja tidak ditimpa: ${lewat[*]} (daftar di $LEWATI)"
   [ -n "$hanya" ] && { local x=() y=(); for a in "${beda[@]}"; do [[ $hanya == *",$a,"* ]] && x+=("$a"); done
                        for a in "${baru[@]}"; do [[ $hanya == *",$a,"* ]] && y+=("$a"); done; beda=("${x[@]}"); baru=("${y[@]}")
-                       echo "  --hanya           : ${beda[*]} ${baru[*]}"; }
+                       echo "  yang dipasang (--hanya): ${beda[*]} ${baru[*]}"; }
   if [ "$pasang" -ne 1 ]; then
-    echo; info "belum ada yang dipasang. Lihat beda satu skrip: diff $TOOLS/NAMA $LAB_TUJUAN/<folder>/NAMA"
+    echo; info "belum ada yang dipasang. Lihat bedanya: diff $TOOLS/NAMA $LAB_TUJUAN/<folder>/NAMA"
     info "pasang: sudo bash $0 sinkron --pasang   (atau --pasang --hanya nama1,nama2)"; return 0
   fi
   [ $((${#beda[@]}+${#baru[@]})) -gt 0 ] || { singkirkan_nama_lama "$TOOLS/.sebelum-sinkron/$(date +%Y%m%d-%H%M%S)"; sukses "tidak ada yang perlu dipasang"; return 0; }
@@ -109,9 +108,28 @@ sinkron() {  # perbarui folder lab di server dari folder ini (hasil unzip), lalu
   singkirkan_nama_lama "$bak"
   sukses "versi lama disimpan di $bak"
   info "kembalikan satu skrip: sudo install -m 750 $bak/NAMA $TOOLS/NAMA"
+  restart_layanan "${beda[@]}" "${baru[@]}"
   if [ -f /etc/cron.d/lab-reproduksi ] && ! cmp -s "$LAB_TUJUAN/jadwal/lab-reproduksi.cron" /etc/cron.d/lab-reproduksi; then
     peringatan "jadwal di lab berbeda dengan /etc/cron.d/lab-reproduksi (tidak diubah otomatis): diff $LAB_TUJUAN/jadwal/lab-reproduksi.cron /etc/cron.d/lab-reproduksi"
   fi
+}
+
+# Layanan yang memuat skrip sekali lalu terus berjalan: setelah skripnya diganti, layanan harus di-restart
+# supaya kode baru dipakai (cf-guard-poll sempat menjalankan kode lama sampai di-restart manual).
+restart_layanan() {  # $@ nama skrip yang baru dipasang
+  local n u layanan
+  for n in "$@"; do
+    case "$n" in
+      cf-guard.py)  layanan="cf-guard-poll.service";;
+      cek-disk.py)  layanan="lab-cek-disk.service cek-disk.service";;
+      *) continue;;
+    esac
+    for u in $layanan; do
+      systemctl is-active --quiet "$u" 2>/dev/null || continue
+      if systemctl restart "$u" 2>/dev/null; then sukses "$u di-restart supaya $n versi baru langsung dipakai"
+      else peringatan "$u gagal di-restart, jalankan manual: systemctl restart $u"; fi
+    done
+  done
 }
 
 daftar_skrip_di() { ls "$1"/modul/*/*.sh "$1"/modul/*/*.py "$1"/pencegahan/*.sh "$1"/pendukung/*.sh "$1"/pendukung/*.py "$1"/uji/*.py 2>/dev/null; }
@@ -131,7 +149,7 @@ ip_admin() {  # IP yang dikecualikan dari laporan/blokir: IP tetap + IP dinamis 
   for h in $ddns; do
     [[ $h =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || { galat "bukan nama domain: $h"; return 1; }
     ip=$(getent ahostsv4 "$h" | awk '{print $1; exit}')
-    if [ -n "$ip" ]; then sukses "$h -> $ip"; else peringatan "$h belum bisa di-resolve (pastikan klien DDNS di router/PC sudah jalan)"; fi
+    if [ -n "$ip" ]; then sukses "$h mengarah ke $ip"; else peringatan "$h belum bisa di-resolve (pastikan klien DDNS di router/PC sudah jalan)"; fi
   done
   [ -n "$tetap$ddns" ] || { peringatan "dua-duanya kosong: tidak ada IP yang dikecualikan"; return 0; }
   set_kv "$ENV_WI" IP_KANTOR_TETAP "$tetap"; set_kv "$ENV_WI" IP_KANTOR_DDNS "$ddns"
@@ -149,7 +167,7 @@ ojs_db() {  # nama database OJS dibaca dari config.inc.php ([database] name = ..
   for cfg in /var/www/*/config.inc.php /var/www/*/*/config.inc.php; do
     [ -f "$cfg" ] && grep -q '^\[database\]' "$cfg" || continue
     nama=$(awk '/^\[database\]/{f=1;next} /^\[/{f=0} f&&/^[[:space:]]*name[[:space:]]*=/{sub(/^[^=]*=[[:space:]]*/,""); gsub(/["[:space:]]/,""); print; exit}' "$cfg")
-    [ -n "$nama" ] && { info "$cfg -> $nama"; d=${d:-$nama}; }
+    [ -n "$nama" ] && { info "$cfg memakai database $nama"; d=${d:-$nama}; }
   done
   nama=${1:-}; [ -n "$nama" ] || tanya nama "Nama database OJS" "${d:-$(get_kv "$ENV_WI" OJS_DB)}"
   [[ $nama =~ ^[A-Za-z0-9_]+$ ]] || { galat "nama database tidak valid: $nama"; return 1; }

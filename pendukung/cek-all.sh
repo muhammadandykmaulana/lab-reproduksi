@@ -38,15 +38,16 @@ sec "1. Berkas rahasia dan token tercecer"
 for f in /etc/web-integrity.env /etc/cek-disk.env /etc/bodyguard/*.env; do
   [ -f "$f" ] || continue
   perm=$(stat -c '%a %U' "$f")
-  case "$perm" in "600 root"|"640 root") ok "$f izin $perm";; *) fail "$f izin $perm (harus 600 milik root)";; esac
+  case "$perm" in "600 root"|"640 root") ok "$f izin $perm";; *) fail "$f izin $perm, seharusnya 600 milik root";; esac
 done
 TOKRE='[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}'
 left=$(grep -rlE "$TOKRE" "$SCRIPTDIR" /root /usr/local 2>/dev/null | grep -vE '\.bash_history|__pycache__' | head -20)
-[ -n "$left" ] && { fail "token Telegram literal ditemukan di:"; echo "$left" | sed 's/^/         /'; } || ok "tidak ada token literal di folder script, /root, /usr/local"
+if [ -n "$left" ]; then fail "token Telegram tertulis langsung di berkas:"; echo "$left" | sed 's/^/         /'
+else ok "tidak ada token tertulis di folder script, /root, /usr/local"; fi
 
 # ---------------------------------------------------------------- 2. layanan
 sec "2. Layanan"
-for s in nginx mariadb; do systemctl is-active --quiet "$s" && ok "$s aktif" || fail "$s TIDAK aktif"; done
+for s in nginx mariadb; do systemctl is-active --quiet "$s" && ok "$s aktif" || fail "$s tidak aktif"; done
 for s in fail2ban cek-disk lab-cek-disk telegram-bot-api; do
   systemctl list-unit-files "$s.service" --no-legend 2>/dev/null | grep -q . || continue
   systemctl is-active --quiet "$s" && ok "$s aktif" || warn "$s terpasang tetapi tidak aktif"
@@ -57,13 +58,13 @@ for t in web-integrity lab-web-integrity persistence-killer bodyguard-scan; do
 done
 for u in $PHP_USED; do
   echo "$PHP_INSTALLED" | grep -qx "$u" || { fail "nginx memakai $u tetapi paketnya tidak terpasang"; continue; }
-  systemctl is-active --quiet "$u" && ok "$u aktif (dipakai nginx)" || fail "$u TIDAK aktif padahal dipakai nginx"
+  systemctl is-active --quiet "$u" && ok "$u aktif (dipakai nginx)" || fail "$u tidak aktif padahal dipakai nginx"
 done
 for u in $PHP_INSTALLED; do
   echo "$PHP_USED" | grep -qx "$u" && continue
   systemctl is-active --quiet "$u" && warn "$u aktif tetapi tidak dipakai nginx (systemctl disable --now $u)"
 done
-nginx -t >/dev/null 2>&1 && ok "nginx -t sukses" || fail "nginx -t GAGAL"
+nginx -t >/dev/null 2>&1 && ok "nginx -t lulus" || fail "nginx -t gagal"
 
 # ---------------------------------------------------------------- 3. PHP per vhost
 sec "3. Versi PHP-FPM per vhost"
@@ -94,29 +95,32 @@ sec "5. Izin folder script dan larangan jadwal www-data"
 for d in "$SCRIPTDIR" "$TOOLS" "$BUKTI_DIR"; do
   [ -e "$d" ] || continue
   m=$(stat -c '%a' "$d"); o=$(stat -c '%U' "$d")
-  [ "${m: -1}" = "0" ] && [ "$o" = root ] && ok "$d $m $o" || warn "$d izin $m pemilik $o (other harus 0, pemilik root)"
+  if [ "${m: -1}" = "0" ] && [ "$o" = root ]; then ok "$d $m $o"; else warn "$d izin $m milik $o (pengguna lain tidak boleh membaca, pemilik harus root)"; fi
 done
-find "$SCRIPTDIR" \( -user www-data -o -group www-data \) 2>/dev/null | grep -q . && fail "ada berkas di $SCRIPTDIR milik www-data" || ok "$SCRIPTDIR tidak dimiliki www-data"
+# -print -quit: berhenti di temuan pertama tanpa pipa (grep -q pada pipa + pipefail bisa membuat temuan hilang)
+if [ -n "$(find "$SCRIPTDIR" \( -user www-data -o -group www-data \) -print -quit 2>/dev/null)" ]; then
+  fail "ada berkas di $SCRIPTDIR milik www-data (pengguna web bisa mengubah skrip yang dijalankan root)"
+else ok "$SCRIPTDIR tidak dimiliki www-data"; fi
 for f in /etc/cron.deny /etc/at.deny; do
-  grep -qx www-data "$f" 2>/dev/null && ok "www-data tercantum di $f" || warn "www-data belum tercantum di $f (persistence-killer.sh --harden)"
+  if grep -qx www-data "$f" 2>/dev/null; then ok "www-data tercantum di $f"; else warn "www-data belum tercantum di $f (tambahkan: persistence-killer.sh --kill --harden)"; fi
 done
-grep -hoE '/var/opt/script/[A-Za-z0-9_./-]+\.(sh|py)' /etc/cron.d/* /etc/systemd/system/*.service 2>/dev/null | sort -u | while read -r p; do
-  [ -f "$p" ] || echo "  [FAIL] cron/systemd memanggil script yang TIDAK ADA: $p"
-done
+while read -r p; do      # tanpa pipa ke while: fail() harus menambah hitungan di shell ini
+  [ -f "$p" ] || fail "cron/systemd memanggil skrip yang tidak ada: $p"
+done < <(grep -hoE '/var/opt/script/[A-Za-z0-9_./-]+\.(sh|py)' /etc/cron.d/* /etc/systemd/system/*.service 2>/dev/null | sort -u)
 
 # ---------------------------------------------------------------- 6. ringkasan modul (tidak dihitung ulang)
-sec "6. Ringkasan modul M1-M4 (rinci ada di notifikasi dan log masing-masing modul)"
+sec "6. Hasil modul M1-M4 (sudah dikirim oleh modulnya; TIDAK dihitung di ringkasan cek-all)"
 ringkas() {  # $1 label, $2 nama notify-run, sisanya perintah
   local label=$1 nama=$2 log rc f w; shift 2
   if [ $JALANKAN -eq 1 ]; then
     log=$(mktemp); NOTIFY_RUN_WRAPPED=1 "$@" > "$log" 2>&1; rc=$?
   else
     log=$(ls -t "$LOGDIR/$nama"-*.log 2>/dev/null | head -1)
-    [ -n "$log" ] || { echo "  [INFO] $label: belum ada hasil run (jadwal belum terpasang?)"; return; }
+    [ -n "$log" ] || { echo "  [INFO] $label: belum pernah jalan (jadwal belum dipasang?)"; return; }
     rc=$(cat "$STATE/$nama.rc" 2>/dev/null || echo "?")
   fi
   f=$(grep -cE '\[FAIL\]|IOC:' "$log"); w=$(grep -c '\[WARN\]' "$log")
-  echo "  [INFO] $label: FAIL=$f WARN=$w kode=$rc ($( [ $JALANKAN -eq 1 ] && echo 'dijalankan sekarang' || echo "run $(stat -c '%y' "$log" | cut -c1-16)" ))"
+  echo "  [INFO] $label: $f gagal, $w peringatan, kode $rc ($( [ $JALANKAN -eq 1 ] && echo 'baru dijalankan' || echo "hasil $(stat -c '%y' "$log" | cut -c1-16)" ))"
   [ $JALANKAN -eq 1 ] && rm -f "$log"
 }
 ringkas "M1 berkas"            web-integrity  "$TOOLS/web-integrity-cek.sh"
@@ -125,9 +129,9 @@ ringkas "M3 proses"            persistence    "$TOOLS/persistence-killer.sh" --d
 ringkas "M4 verifikasi backup" backup-verify  "$TOOLS/backup-verify.sh"
 if [ -x "$TOOLS/freeze.sh" ]; then info "M5: $("$TOOLS/freeze.sh" status 2>/dev/null)"; fi
 use=$(df / | awk 'NR==2{gsub("%","",$5);print $5}')
-[ "$use" -lt 50 ] && ok "disk root ${use}%" || warn "disk root ${use}% (batas peringatan 50%)"
+if [ "$use" -lt 50 ]; then ok "disk root ${use}%"; else warn "disk root ${use}%, di atas batas 50%"; fi
 
 echo; echo "=============================================="
-echo "RINGKASAN: OK=$NOK  WARN=$NWARN  FAIL=$NFAIL"
+echo "RINGKASAN: OK=$NOK  WARN=$NWARN  FAIL=$NFAIL  (hanya pemeriksaan cek-all; temuan modul ada di bagian 6)"
 [ $NFAIL -gt 0 ] && exit 1
 exit 0

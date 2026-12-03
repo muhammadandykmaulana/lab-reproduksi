@@ -43,9 +43,10 @@ awk '$1>=5{print $2}' /tmp/ip4.$$ >> "$SUS"; rm -f /tmp/ip4.$$
 echo; echo "== 5. Akses ke /public/site/images/ dan /files/ (OJS) per IP + status"
 L | grep -E 'GET /(public/site/images|files)/' | awk '{print $1, $4, $7, $9}' | tr -d '[' | sort -k2 | tail -40
 
+command -v column >/dev/null || column() { cat; }   # paket bsdextrautils tidak selalu terpasang
 echo; echo "== 6. Sesi OJS aktif: user, IP, aktivitas terakhir"
-mysql -N -B "$OJS_DB" -e "SELECT s.user_id,u.username,s.ip_address,FROM_UNIXTIME(s.last_activity),LEFT(s.user_agent,50)
- FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL ORDER BY s.last_activity DESC LIMIT 40" 2>&1 | column -t -s$'\t'
+mysql -N -B "$OJS_DB" -e "SELECT s.user_id,u.username,s.ip_address,FROM_UNIXTIME(s.last_used),LEFT(s.user_agent,50)
+ FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL ORDER BY s.last_used DESC LIMIT 40" 2>&1 | column -t -s$'\t'
 
 echo; echo "== 7. Admin OJS: login terakhir (cocokkan dengan known_admins.txt)"
 mysql -N -B "$OJS_DB" -e "SELECT DISTINCT u.user_id,u.username,u.email,u.date_registered,u.date_last_login,u.disabled
@@ -58,7 +59,7 @@ awk '$1>=200{print $2}' /tmp/ip8.$$ >> "$SUS"; rm -f /tmp/ip8.$$
 # bersihkan daftar IP mencurigakan: buang IP kantor, IP Cloudflare/localhost
 sort -u "$SUS" | grep -E '^[0-9a-fA-F:.]+$' | grep -vE '^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)' \
  | while read -r ip; do case "$SAFE" in *" $ip "*) ;; *) echo "$ip";; esac; done > /root/ip-suspects-$(date +%F).txt
-echo; echo "== 9. Daftar IP mencurigakan: $(wc -l < /root/ip-suspects-$(date +%F).txt) IP -> /root/ip-suspects-$(date +%F).txt"
+echo; echo "== 9. Daftar IP mencurigakan: $(wc -l < /root/ip-suspects-$(date +%F).txt) IP, disimpan di /root/ip-suspects-$(date +%F).txt"
 
 if [ -n "${ABUSEIPDB_KEY:-}" ] && command -v jq >/dev/null; then
   echo; echo "== 10. AbuseIPDB (skor, negara, ISP, jumlah laporan)"
@@ -258,7 +259,7 @@ def mysql(db, sql):
 
 def accounts_by_ip():
     acc = collections.defaultdict(set)
-    for r in mysql(os.environ.get("OJS_DB", "ojs"), "SELECT s.ip_address, u.username, FROM_UNIXTIME(s.last_activity) FROM sessions s "
+    for r in mysql(os.environ.get("OJS_DB", "ojs"), "SELECT s.ip_address, u.username, FROM_UNIXTIME(s.last_used) FROM sessions s "
                                    "JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL"):
         if len(r) >= 3:
             acc[r[0]].add(("OJS-sesi", r[1], r[2]))

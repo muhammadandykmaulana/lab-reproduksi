@@ -2752,8 +2752,14 @@ def _s(kode, judul, tabel, jenis, waktu, prasyarat, langkah, harapan, ulangan=No
 # Kode skenario mengikuti Tabel 3.11 skripsi: 9 skenario (S1-S7 uji positif, N1-N2 uji negatif) + restore drill R1.
 # Hanya S1, S2, S3, dan S4 yang mengukur waktu deteksi dan diulang tiga kali; sisanya cukup sekali.
 
+# M1 di jadwal hanya memindai situs asli (/var/www/html); situs salinan ada di /var/www/uji. Karena itu S1 menjalankan
+# M1 khusus salinan: WEBROOT diarahkan ke salinan, baseline di folder sendiri, dan nama notify-run sendiri.
+_M1_UJI = "WEBROOT={WP} HASHDB_DIR=/var/opt/filehash-uji"
+_M2_UJI = "DBI_HANYA='uji_*' DBI_LEWATI='' DBI_BASE=/var/opt/db-integrity-uji KNOWN_ADMINS=/dev/null"
+
 _s("S1", "M1: penanda berkas dalam empat variasi (a-d)", "4.7", "panduan", True,
-   "Salinan WordPress siap; web-integrity-cek.sh sudah punya baseline (--rebuild saat bersih).",
+   "Salinan WordPress siap dan bersih; buat baseline M1 khusus salinan sekali: "
+   "sudo " + _M1_UJI + " {SCRIPT}/web-integrity-cek.sh --rebuild",
    [("(a) PHP di folder uploads salinan.",
      "echo '<?php // uji-skripsi, tidak berbahaya ?>' | sudo -u {WWW} tee {WP}/wp-content/uploads/uji-skripsi-a.php"),
     ("(b) ekstensi ganda .js.map.php di folder aset tema.",
@@ -2762,26 +2768,29 @@ _s("S1", "M1: penanda berkas dalam empat variasi (a-d)", "4.7", "panduan", True,
      "sudo -u {WWW} mkdir -p {WP}/wp-content/plugins/security-headers-manager-a1b2c3 && echo '<?php // uji ?>' | sudo -u {WWW} tee {WP}/wp-content/plugins/security-headers-manager-a1b2c3/x.php"),
     ("(d) PHP di dalam berkas gambar (polyglot).",
      "printf 'GIF89a<?php /* uji-skripsi */ ?>' | sudo -u {WWW} tee {WP}/wp-content/uploads/uji-skripsi-d.gif > /dev/null"),
-    ("Mulai stopwatch tepat setelah penanaman; tunggu notifikasi timer M1 atau jalankan manual.",
-     "sudo {SCRIPT}/notify-run.sh web-integrity {SCRIPT}/web-integrity-cek.sh"),
+    ("Mulai stopwatch tepat setelah penanaman, lalu jalankan M1 pada salinan (timer M1 hanya memindai situs asli).",
+     "sudo " + _M1_UJI + " {SCRIPT}/notify-run.sh web-integrity-uji {SCRIPT}/web-integrity-cek.sh"),
     ("Bersihkan: pindahkan berkas uji ke folder sampah uji (bukan dihapus).",
      "mkdir -p {SAMPAH} && mv {WP}/wp-content/uploads/uji-skripsi-* {WP}/wp-content/uploads/app.js.map.php {WP}/wp-content/plugins/security-headers-manager-a1b2c3 {SAMPAH}/")],
    "Setiap variasi dilaporkan FAIL dalam satu siklus timer")
 _s("N1", "M1: pembaruan plugin yang sah lalu --accept", "4.7", "panduan", False,
-   "Salinan WordPress punya baseline M1; wp-cli tersedia.",
+   "Salinan WordPress punya baseline M1 khusus salinan (lihat S1); wp-cli tersedia.",
    [("Perbarui satu plugin secara sah pada salinan.", "sudo -u {WWW} wp --path={WP} plugin update <nama-plugin>"),
-    ("Terima perubahan sah ke baseline (menampilkan ringkasan per situs, pemeriksaan IOC, lalu konfirmasi).",
-     "sudo {SCRIPT}/web-integrity-cek.sh --accept"),
-    ("Jalankan pemeriksaan berikutnya: perubahan tadi tidak boleh muncul lagi.", "sudo {SCRIPT}/web-integrity-cek.sh")],
+    ("Terima perubahan sah ke baseline salinan (ringkasan per situs, pemeriksaan IOC, lalu konfirmasi).",
+     "sudo " + _M1_UJI + " {SCRIPT}/web-integrity-cek.sh --accept"),
+    ("Jalankan pemeriksaan berikutnya: perubahan tadi tidak boleh muncul lagi.",
+     "sudo " + _M1_UJI + " {SCRIPT}/web-integrity-cek.sh")],
    "Perubahan diterima dan tidak muncul lagi pada run berikutnya")
 _s("S2", "M2: tiruan insiden 19 Juli 2026 pada WordPress, OJS, dan SLiMS", "4.7", "panduan", True,
-   "Baseline db-integrity-cek.sh --rebuild sudah dibuat pada salinan yang bersih.",
+   "Salinan bersih; buat baseline M2 khusus salinan sekali (jadwal M2 sengaja melewati database uji_*): "
+   "sudo " + _M2_UJI + " {SCRIPT}/db-integrity-cek.sh --rebuild",
    [("WordPress: sisipkan admin palsu wpsvc_uji pada database salinan.",
      "sudo mysql {WPDB} -e \"INSERT INTO {PFX}users (user_login,user_pass,user_nicename,user_email,user_registered,display_name) VALUES ('wpsvc_uji','x','wpsvc','uji@example.internal',NOW(),'uji'); INSERT INTO {PFX}usermeta (user_id,meta_key,meta_value) SELECT ID,'{PFX}capabilities','a:1:{s:13:\\\"administrator\\\";b:1;}' FROM {PFX}users WHERE user_login='wpsvc_uji';\""),
     ("Ganti hash kata sandi satu admin sah (catat nilai lama dulu), lalu masuk dari IP baru (HP lewat data seluler).",
      "sudo mysql {WPDB} -e \"SELECT ID,user_login,user_pass FROM {PFX}users LIMIT 3;\""),
     ("OJS dan SLiMS: ulangi pola yang sama pada tabel users (OJS) dan user (SLiMS) salinan.", None),
-    ("Mulai stopwatch, lalu tunggu cron M2 atau jalankan manual.", "sudo {SCRIPT}/notify-run.sh db-integrity {SCRIPT}/db-integrity-cek.sh"),
+    ("Mulai stopwatch, lalu jalankan M2 pada database salinan.",
+     "sudo " + _M2_UJI + " {SCRIPT}/notify-run.sh db-integrity-uji {SCRIPT}/db-integrity-cek.sh"),
     ("Kembalikan hash lama dan pindahkan akun uji (UPDATE ... SET user_pass='<nilai lama>').", None)],
    "FAIL pada ketiga aplikasi dalam satu siklus cron")
 _s("S3", "M3: proses menyamar [kcached] dan gs-dbus milik www-data saat --auto, dengan pembanding", "4.7", "otomatis", True,
@@ -2847,7 +2856,8 @@ for _k in ("N1", "S5", "S6", "S7", "N2"):
 def _isi_cmd(teks):
     ganti = {"{CF_GUARD}": st("cmd_cf_guard") or os.path.join(st("script_dir"), "cf-guard.py"),
              "{SOC_IR}": st("cmd_soc_ir") or "soc-ir",
-             "{BACKUPDB}": st("backup_db_dir"), "{RCLONE}": st("rclone_remote") or "<ISI:rclone_remote>",
+             "{BACKUPDB}": folder_backup("db"), "{BACKUPWEB}": folder_backup("web"),
+             "{RCLONE}": st("rclone_remote") or "<ISI:rclone_remote>",
              "{DBPATH}": st("rclone_db_path")}
     for k, v in ganti.items():
         teks = teks.replace(k, v)
@@ -2894,7 +2904,7 @@ def _stopwatch(label_mulai, label_selesai):
 
 # ------------------------------------------------------------------ skenario panduan
 def _jalankan_panduan(s, n_ulang):
-    cetak("  Prasyarat: %s" % s["prasyarat"])
+    cetak("  Prasyarat: %s" % _isi_cmd(s["prasyarat"]))
     cetak("  Harapan: %s" % s["harapan"])
     for u in range(1, n_ulang + 1):
         judul("%s - ulangan %d dari %d" % (s["kode"], u, n_ulang))
@@ -3554,7 +3564,7 @@ def hitung_metrik(tampil=True):
 # ------------------------------------------------------------------ beban script
 BEBAN_DAFTAR = [
     ("web-integrity-cek.sh", []), ("db-integrity-cek.sh", []), ("backup-verify.sh", []),
-    ("persistence-killer.sh", ["--dry-run"]), ("cf-guard.py", ["--dry-run"]),
+    ("persistence-killer.sh", ["--dry-run"]), ("cf-guard.py", ["run"]),          # cf-guard "run" tanpa --apply = dry-run
 ]
 
 

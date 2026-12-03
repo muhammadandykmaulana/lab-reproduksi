@@ -12,7 +12,7 @@ T=/var/opt/script/tools
 # --- L5 tingkat 3 (Google Drive): HANYA bila verifikasi hari ini lolos. Perlu: rclone config (remote bernama gdrive)
 #30 5 * * *  root  $T/backup-verify.sh --lolos-hari-ini && rclone copy /var/opt/BACKUP/web gdrive:VPS-Website/WEB/ --quiet
 #0 7 * * *   root  $T/backup-verify.sh --lolos-hari-ini && rclone copy /var/opt/BACKUP/DB  gdrive:VPS-Website/DB/  --quiet
-# Retensi Drive (Tabel 3.7): salinan lebih dari 90 hari dihapus. Retensi server 7 hari diatur oleh backup-all-*.sh.
+# Retensi Drive (Tabel 3.7): salinan lebih dari 90 hari dihapus. Retensi server 7 hari dijalankan cek-disk.py (sekali sehari, hanya bila M4 lolos).
 #0 0 1 * *   root  rclone delete gdrive:VPS-Website/WEB/ --min-age 90d --quiet
 #0 0 1 */3 * root  rclone delete gdrive:VPS-Website/DB/  --min-age 90d --quiet
 # --- M2: tiap jam, lengkap setiap Sabtu

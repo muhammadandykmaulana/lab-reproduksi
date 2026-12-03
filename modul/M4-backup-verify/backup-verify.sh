@@ -21,6 +21,8 @@
 # Semua dibaca dari /etc/web-integrity.env, jadi lokasi backup VPS yang lain cukup diisi di sana, mis. BACKUP_VPS_DIR=/home/USER/backup-vps.
 # BV_LEWATI="pola1 pola2" (opsional): kelompok berkas yang sengaja tidak diperiksa (glob nama tanpa tanggal),
 #   mis. BV_LEWATI="tele.*-web.zip" untuk situs yang memang tidak dibackup harian. Dicetak sebagai [INFO].
+#   Backup database salinan uji (uji_*) dan sisa uji pulih (zz_restore_test_*) selalu dilewati: salinan bisa dihapus
+#   kapan saja, jadi backup lamanya tidak boleh membuat verifikasi gagal.
 # Keluaran [ OK ]/[WARN]/[FAIL]; kode keluar 1 bila ada FAIL. Kirim ke Telegram lewat notify-run.sh.
 set -uo pipefail
 export LC_ALL=C
@@ -48,16 +50,24 @@ warn() { echo "[WARN] $*"; NW=$((NW+1)); }
 fail() { echo "[FAIL] $*"; NF=$((NF+1)); }
 human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "${1}B"; }
 
+# grep -q / head menutup pipa lebih awal; dengan pipefail, zcat yang terputus (SIGPIPE, kode 141) membuat seluruh
+# pipa dianggap gagal walaupun polanya KETEMU. Fungsi ini membaca awal berkas tanpa jebakan itu.
+awal_cocok() {  # $1 berkas .gz, $2 jumlah byte awal, $3 pola grep -E (tidak peka huruf)
+  local isi
+  isi=$(set +o pipefail; zcat -- "$1" 2>/dev/null | head -c "$2")
+  grep -qiE -- "$3" <<< "$isi"
+}
+
 cek_isi() {  # $1 = berkas; cetak alasan bila rusak, kode 0 bila utuh
   case "$1" in
     *.sql.gz) gzip -t "$1" 2>/dev/null || { echo "gzip rusak"; return 1; }
-              zcat "$1" 2>/dev/null | tail -c 400 | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "dump terpotong atau KOSONG (tidak ada baris penutup)"; return 1; };;
+              zcat "$1" 2>/dev/null | tail -c 400 | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "dump terpotong atau kosong (tidak ada baris penutup)"; return 1; };;
     *.tar.gz|*.tgz) tar -tzf "$1" >/dev/null 2>&1 || { echo "tar.gz rusak"; return 1; };;
     *.gz)     gzip -t "$1" 2>/dev/null || { echo "gzip rusak"; return 1; };;
     *.zip)    if [ "$PENUH" != 1 ] && [ -z "${BERKAS_MODE:-}" ] && [ "$(stat -c %s "$1")" -gt "$BESAR" ]; then
                 n=$(unzip -l "$1" 2>/dev/null | tail -1 | awk '{print $2}')
                 [ "${n:-0}" -gt 0 ] 2>/dev/null || { echo "zip rusak (daftar isi tidak terbaca)"; return 1; }
-                echo "daftar isi terbaca ($n berkas); uji CRC penuh mingguan (--penuh)"; return 0
+                echo "daftar isi terbaca ($n berkas), uji penuh tiap Jumat (--penuh)"; return 0
               fi
               unzip -tq "$1" >/dev/null 2>&1 || { echo "zip rusak (unzip -t gagal)"; return 1; };;
     *.sql)    tail -c 400 "$1" | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "tidak ada penutup 'Dump completed'"; return 1; };;
@@ -72,33 +82,34 @@ if [ "${BERKAS_MODE:-0}" = 1 ]; then
   fi
   fail "$(basename "$f") $alasan"; exit 1
 fi
-echo "== backup-verify $(hostname) $(date '+%F %T') | batas umur ${MAX_JAM} jam =="
+echo "== backup-verify $(hostname) $(date '+%F %T'), batas umur ${MAX_JAM} jam =="
 for dir in "$WEB" "$DB" "$VPS"; do
   [ -d "$dir" ] || { [ "$dir" = "$VPS" ] || warn "folder backup $dir tidak ada"; continue; }
   echo "-- $dir"
-  nb=$(find "$dir" -maxdepth 1 -type f -perm /077 | wc -l); [ "$nb" -gt 0 ] && find "$dir" -maxdepth 1 -type f -perm /077 -exec chmod 600 {} + && echo "[INFO] izin $nb berkas di $dir dirapikan menjadi 600 (hanya root)"
+  nb=$(find "$dir" -maxdepth 1 -type f -perm /077 | wc -l); [ "$nb" -gt 0 ] && find "$dir" -maxdepth 1 -type f -perm /077 -exec chmod 600 {} + && echo "[INFO] izin $nb berkas di $dir dirapikan jadi 600 (hanya root)"
   # kelompok = nama berkas tanpa awalan tanggal YYYY_MM_DD- / YYYY-MM-DD-
   find "$dir" -maxdepth 1 -type f \( -name '*.zip' -o -name '*.gz' -o -name '*.tgz' -o -name '*.sql' \) ! -name '*.partial' -printf '%T@\t%s\t%m\t%p\n' \
     | awk -F'\t' '{ n=$4; sub(/.*\//,"",n); g=n; sub(/^[0-9]{4}[_-][0-9]{2}[_-][0-9]{2}[-_]/,"",g); print g"\t"$0 }' \
     | sort -t$'\t' -k1,1 -k2,2nr > /run/bv.$$ 2>/dev/null || { warn "tidak bisa membaca $dir"; continue; }
-  [ -s /run/bv.$$ ] || { if [ "$dir" = "$VPS" ]; then echo "[INFO] $dir kosong (backup VPS tingkat 2 belum diarahkan ke sini)"; else warn "$dir kosong (belum ada backup)"; fi; continue; }
+  [ -s /run/bv.$$ ] || { if [ "$dir" = "$VPS" ]; then echo "[INFO] $dir kosong (backup VPS tingkat 2 belum dipakai)"; else warn "$dir kosong (belum ada backup)"; fi; continue; }
   for g in $(cut -f1 /run/bv.$$ | sort -u); do
+    case "$g" in uji_*|zz_restore_test_*) continue;; esac          # salinan uji dan sisa uji pulih
     lewat=""; set -f; for pola in ${BV_LEWATI:-}; do case "$g" in $pola) lewat=1;; esac; done; set +f
     [ -n "$lewat" ] && { echo "[INFO] $g dilewati (BV_LEWATI)"; continue; }
     mapfile -t baris < <(awk -F'\t' -v g="$g" '$1==g' /run/bv.$$)
     IFS=$'\t' read -r _ t sz mode f <<< "${baris[0]}"
     umur=$(( ( $(date +%s) - ${t%.*} ) / 3600 ))
     masalah=""
-    [ "$umur" -ge "$MAX_JAM" ] && { fail "$g: backup terbaru berumur ${umur} jam (> ${MAX_JAM}) -> $(basename "$f")"; masalah=1; }
+    [ "$umur" -ge "$MAX_JAM" ] && { fail "$g: backup terbaru sudah ${umur} jam, lewat batas ${MAX_JAM} jam ($(basename "$f"))"; masalah=1; }
     alasan=$(cek_isi "$f") || { fail "$(basename "$f"): $alasan"; masalah=1; }
     # rasio ukuran terhadap rata-rata hingga 7 backup sebelumnya
     if [ "${#baris[@]}" -gt 1 ]; then
       rata=$(printf '%s\n' "${baris[@]:1:7}" | awk -F'\t' '{s+=$3; n++} END{if(n) printf "%d", s/n; else print 0}')
       if [ "$rata" -gt 0 ] && [ $(( sz * 100 / rata )) -lt 50 ]; then
-        warn "$g: ukuran $(human "$sz") hanya $(( sz * 100 / rata ))% dari rata-rata $(human "$rata") (mencurigakan: isi hilang?)"; masalah=1
+        warn "$g: ukuran $(human "$sz") hanya $(( sz * 100 / rata ))% dari rata-rata $(human "$rata"), periksa apakah isinya hilang"; masalah=1
       fi
     fi
-    case "$mode" in *[1-7]) warn "$g: $(basename "$f") bisa dibaca pengguna lain (izin $mode, sebaiknya 600/640)"; masalah=1;; esac
+    case "$mode" in *[1-7]) warn "$g: $(basename "$f") bisa dibaca pengguna lain (izin $mode, seharusnya 600 atau 640)"; masalah=1;; esac
     [ -z "$masalah" ] && ok "$g: $(basename "$f") $(human "$sz"), ${umur} jam, ${alasan:-utuh}"
   done
   rm -f /run/bv.$$
@@ -107,25 +118,31 @@ for dir in "$WEB" "$DB" "$VPS"; do
 done
 
 if [ "$RESTORE" -eq 1 ]; then
-  echo "-- uji pulih (restore drill) tingkat 1"
+  echo "-- uji pulih tingkat 1 (restore drill)"
   MYSQL=$(command -v mariadb || command -v mysql) || { fail "klien mariadb/mysql tidak ada, uji pulih dilewati"; MYSQL=""; }
-  dump=${RESTORE_DUMP:-$(for d in $(ls -t "$DB"/*.sql.gz 2>/dev/null); do zcat "$d" 2>/dev/null | head -c 3000 | grep -q PostgreSQL && continue; cek_isi "$d" >/dev/null && { echo "$d"; break; }; done)}  # dump MariaDB utuh terbaru; dump PostgreSQL dilewati
+  # dump MariaDB utuh terbaru; dump PostgreSQL dan salinan uji dilewati
+  dump=${RESTORE_DUMP:-$(for d in $(ls -t "$DB"/*.sql.gz 2>/dev/null); do
+    case "$(basename "$d")" in *-uji_*|*-zz_restore_test_*) continue;; esac
+    awal_cocok "$d" 4000 'PostgreSQL database dump' && continue
+    cek_isi "$d" >/dev/null && { echo "$d"; break; }; done)}
   if [ -n "$MYSQL" ] && [ -n "$dump" ] && [ -f "$dump" ]; then
-    if zcat "$dump" | grep -m1 -qiE '^(CREATE DATABASE|USE `|GRANT |SET GLOBAL)'; then
-      fail "$(basename "$dump") memuat CREATE DATABASE/USE/GRANT/SET GLOBAL: TIDAK dipulihkan supaya tidak menimpa database produksi"
+    if (set +o pipefail; zcat -- "$dump" 2>/dev/null | grep -m1 -iE '^(CREATE DATABASE|USE `|GRANT |SET GLOBAL)') | grep -q .; then
+      fail "$(basename "$dump") memuat CREATE DATABASE/USE/GRANT/SET GLOBAL, sengaja tidak dipulihkan supaya database asli tidak tertimpa"
     else
       TMPDB="zz_restore_test_$$"
       trap '"$MYSQL" -e "DROP DATABASE IF EXISTS \`'"$TMPDB"'\`" 2>/dev/null' EXIT INT TERM
       mulai=$(date +%s.%N)
-      if "$MYSQL" -e "CREATE DATABASE \`$TMPDB\`" && zcat "$dump" | "$MYSQL" "$TMPDB"; then
+      errf=$(mktemp)
+      if "$MYSQL" -e "CREATE DATABASE \`$TMPDB\`" && zcat "$dump" | "$MYSQL" "$TMPDB" 2> "$errf"; then
         selesai=$(date +%s.%N)
         n=$("$MYSQL" -N -B -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$TMPDB'")
         dtk=$(awk -v a="$mulai" -v b="$selesai" 'BEGIN{printf "%.1f", b-a}')
-        if [ "${n:-0}" -gt 0 ]; then ok "uji pulih $(basename "$dump"): $n tabel dalam ${dtk} detik (RTO tingkat 1 untuk dump ini)"
-        else fail "uji pulih $(basename "$dump"): selesai tetapi 0 tabel (dump kosong?)"; fi
+        if [ "${n:-0}" -gt 0 ]; then ok "uji pulih $(basename "$dump"): $n tabel dalam ${dtk} detik (RTO tingkat 1)"
+        else fail "uji pulih $(basename "$dump") selesai, tetapi tidak ada tabel (dump kosong?)"; fi
       else
-        fail "uji pulih $(basename "$dump") GAGAL (lihat galat MariaDB di atas)"
+        fail "uji pulih $(basename "$dump") gagal: $(head -c 300 "$errf" | tr '\n' ' ')"
       fi
+      rm -f "$errf"
       "$MYSQL" -e "DROP DATABASE IF EXISTS \`$TMPDB\`"; trap - EXIT INT TERM
     fi
   elif [ -n "$MYSQL" ]; then fail "tidak ada dump .sql.gz di $DB untuk uji pulih"; fi
@@ -135,9 +152,8 @@ echo
 echo "Ringkasan: FAIL=$NF WARN=$NW"
 if [ "$RESTORE" -eq 0 ]; then
   mkdir -p "$STATE_DIR"; chmod 700 "$STATE_DIR"
-  if [ "$NF" -eq 0 ]; then date '+%F %T' > "$STATE_DIR/lolos-$(date +%F)"; echo "Penanda lolos dibuat: pengiriman ke luar server dan rotasi diizinkan."
-  else rm -f "$STATE_DIR/lolos-$(date +%F)"; echo "Ada FAIL: pengiriman ke luar server dan rotasi DITAHAN."; fi
+  if [ "$NF" -eq 0 ]; then date '+%F %T' > "$STATE_DIR/lolos-$(date +%F)"; echo "Verifikasi lolos: backup boleh dikirim ke luar server dan dirotasi."
+  else rm -f "$STATE_DIR/lolos-$(date +%F)"; echo "Ada yang gagal: pengiriman ke luar server dan rotasi ditahan dulu."; fi
   find "$STATE_DIR" -name 'lolos-*' -mtime +30 -delete 2>/dev/null
 fi
 exit $([ "$NF" -gt 0 ] && echo 1 || echo 0)
-

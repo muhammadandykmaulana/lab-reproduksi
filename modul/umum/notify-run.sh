@@ -11,7 +11,8 @@
 #
 # Mode 2, kirim satu pesan (dipakai modul lain, termasuk script Python dan SOC-IR):
 #   printf '%s' "teks" | notify-run.sh --pesan [--chat ID] [--env BERKAS] [--token-var NAMA] [--chat-var NAMA]
-#   - teks dibaca dari STDIN (tidak pernah dari argumen, supaya tidak ditafsirkan shell), dipotong 3.800 karakter
+#   - teks dibaca dari STDIN (tidak pernah dari argumen, supaya tidak ditafsirkan shell), dipotong 3.800 byte
+#     tanpa memutus huruf UTF-8 (emoji/• yang terpotong membuat Telegram menolak seluruh pesan)
 #   - token dan chat dibaca dari BERKAS env (bawaan /etc/web-integrity.env); --env - = pakai variabel lingkungan saja
 #   - token tidak muncul di daftar proses: URL dikirim ke curl lewat berkas konfigurasi sementara (-K)
 #   - TELEGRAM_API_BASE (opsional) untuk Bot API lokal; bawaan https://api.telegram.org
@@ -21,14 +22,19 @@
 set -uo pipefail
 umask 077
 
+potong() {  # potong STDIN jadi maks $1 byte tanpa memutus huruf UTF-8
+  if command -v iconv >/dev/null; then head -c "$1" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null
+  else head -c "$1"; fi
+}
+
 kirim() {  # $1 teks, $2 chat (opsional). Butuh TOKEN dan CHAT terisi.
   local teks=$1 chat=${2:-$CHAT} base=${TELEGRAM_API_BASE:-https://api.telegram.org} r
-  [ -n "$TOKEN" ] && [ -n "$chat" ] || { echo "notify-run: token/chat Telegram kosong, pesan tidak dikirim" >&2; return 1; }
+  [ -n "$TOKEN" ] && [ -n "$chat" ] || { echo "notify-run: token atau chat Telegram belum diisi, pesan tidak terkirim" >&2; return 1; }
   r=$(curl -s -m 20 -K <(printf 'url = "%s/bot%s/sendMessage"\n' "${base%/}" "$TOKEN") \
         -d chat_id="$chat" -d disable_web_page_preview=true \
-        --data-urlencode "text=$(printf '%s' "$teks" | head -c 3800)")
-  case "$r" in *'"ok":true'*) return 0;; esac
-  echo "notify-run: KIRIM TELEGRAM GAGAL: $(printf '%s' "$r" | grep -oE '"description":"[^"]+"' | head -1)" >&2
+        --data-urlencode "text=$(printf '%s' "$teks" | potong 3800)")
+  case "$r" in *'"ok":true'*|*'"ok": true'*) return 0;; esac
+  echo "notify-run: pesan Telegram gagal terkirim: $(printf '%s' "$r" | grep -oE '"description":"[^"]+"' | head -1)" >&2
   return 1
 }
 
@@ -74,26 +80,33 @@ NOTIFY_RUN_WRAPPED=1 "$@" > "$LOG" 2>&1; RC=$?
 chmod 600 "$LOG"; echo "$RC" > "$STATE/$NAME.rc"
 
 FIND_RE='\[(WARN|FAIL)\]|SUSPECT|IOC:|NAMA-ACAK-HEX|AUTHOR-PALSU|PHP-DI-FOLDER-DATA|MU-PLUGIN:|PREPEND-HANDLER|WORLD-WRITABLE|\[LONGGAR\]|^  ADMIN '
-# normalisasi: buang angka yang berubah-ubah (jumlah request, persen disk, waktu) agar tidak dianggap temuan baru
-grep -E "$FIND_RE" "$LOG" | sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:]+//g; s/[0-9]+%/N%/g; s/ pid=[0-9]+//g' | sort -u > "$STATE/$NAME.now"
+# normalisasi: buang angka yang berubah-ubah (waktu, persen disk, pid, jumlah percobaan/request/jam) supaya temuan yang
+# sama tidak dikirim ulang hanya karena angkanya naik. Pembanding memakai baris yang dinormalkan; yang dikirim baris aslinya.
+normal() { sed -E 's/[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:]+//g; s/[0-9]+%/N%/g; s/ pid=[0-9]+//g;
+  s/\(?[0-9]+ (percobaan|request|permintaan|kali|jam|hari)\)?/(N \1)/g'; }
+grep -E "$FIND_RE" "$LOG" > "$STATE/$NAME.asli"
+normal < "$STATE/$NAME.asli" | sort -u > "$STATE/$NAME.now"
 touch "$STATE/$NAME.last"
-NEW=$(comm -13 "$STATE/$NAME.last" "$STATE/$NAME.now")
+BARU_KUNCI=$(comm -13 "$STATE/$NAME.last" "$STATE/$NAME.now")
+NEW=$(paste -d $'\x1f' "$STATE/$NAME.asli" <(normal < "$STATE/$NAME.asli") \
+      | awk -F $'\x1f' 'NR==FNR { k[$0]=1; next } ($2 in k) && !s[$2]++ { print $1 }' <(printf '%s\n' "$BARU_KUNCI") -)
+rm -f "$STATE/$NAME.asli"
 HAS_FAIL=$(grep -c '\[FAIL\]' "$STATE/$NAME.now" || true)
-# rapikan: temuan dikelompokkan (GAGAL/PERINGATAN/lain), satu poin per baris, maks 12 per kelompok
-rapikan() { awk 'function tulis(j,a,n,  i){ if(!n) return; printf "\n%s (%d)\n", j, n; for(i=1;i<=n&&i<=12;i++) printf "• %s\n", a[i]; if(n>12) printf "• ... dan %d lainnya, lihat log\n", n-12 }
+# rapikan: temuan dikelompokkan (gagal/peringatan/lain), satu poin per baris, maks 12 per kelompok
+rapikan() { awk 'function tulis(j,a,n,  i){ if(!n) return; printf "\n%s (%d)\n", j, n; for(i=1;i<=n&&i<=12;i++) printf "• %s\n", a[i]; if(n>12) printf "• dan %d lainnya (lihat log)\n", n-12 }
   /\[FAIL\]/ { sub(/^ *\[FAIL\] */,""); f[++nf]=$0; next }
   /\[WARN\]/ { sub(/^ *\[WARN\] */,""); w[++nw]=$0; next }
   NF { sub(/^ +/,""); l[++nl]=$0 }
-  END { tulis("❌ GAGAL", f, nf); tulis("⚠️ PERINGATAN", w, nw); tulis("ℹ️ TEMUAN LAIN", l, nl) }'; }
+  END { tulis("❌ Gagal", f, nf); tulis("⚠️ Peringatan", w, nw); tulis("ℹ️ Temuan lain", l, nl) }'; }
 
 if [ -n "$NEW" ]; then
-  kirim "⚠️ [$NAME] $(hostname)
-$(echo "$NEW" | grep -c .) temuan baru · FAIL total: $HAS_FAIL
+  kirim "⚠️ $NAME · $(hostname)
+$(echo "$NEW" | grep -c .) temuan baru (seluruhnya $HAS_FAIL gagal)
 $(printf '%s\n' "$NEW" | rapikan)
 
-Log: $LOG" 2>> "$LOG"
+Log lengkap: $LOG" 2>> "$LOG"
 elif [ "$(date +%u)" = "1" ] && [ ! -e "$STATE/$NAME.hb-$(date +%F)" ]; then
-  kirim "✅ [$NAME] $(hostname) berjalan. $(grep -E '^RINGKASAN|^Ringkasan' "$LOG" | head -1) Temuan terbuka: $(grep -c . "$STATE/$NAME.now")" 2>> "$LOG" \
+  kirim "✅ $NAME · $(hostname) masih berjalan. $(grep -E '^RINGKASAN|^Ringkasan' "$LOG" | head -1) Temuan yang masih terbuka: $(grep -c . "$STATE/$NAME.now")" 2>> "$LOG" \
     && touch "$STATE/$NAME.hb-$(date +%F)"
 fi
 cp "$STATE/$NAME.now" "$STATE/$NAME.last"

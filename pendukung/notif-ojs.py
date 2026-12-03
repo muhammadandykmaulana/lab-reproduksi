@@ -49,9 +49,12 @@ def kirim(env, teks):
         if r.returncode != 0:
             print(teks)
             print("Telegram gagal:", r.stderr.decode(errors="replace")[:200])
+            return False
+        return True
     except OSError as e:
         print(teks)
         print("notify-run.sh tidak bisa dijalankan:", type(e).__name__)
+        return False
 
 
 def main():
@@ -89,7 +92,8 @@ def main():
             tanda.append("domain sama >= 5")
         nama, _, dom = em.partition("@")
         baris.append("#%s %s <%s***@%s> %s%s" % (uid, user, nama[:2], dom, tgl[:16], ("  [!] " + ", ".join(tanda)) if tanda else ""))
-    kirim(env, "Pendaftar OJS baru (%d):\n%s\nVerifikasi di menu Users & Roles sebelum diberi peran." % (len(rows), "\n".join(baris)))
+    if not kirim(env, "Pendaftar OJS baru (%d):\n%s\nPeriksa dulu di menu Users & Roles sebelum diberi peran." % (len(rows), "\n".join(baris))):
+        return          # titik terakhir tidak dimajukan: pendaftar ini dikirim ulang pada putaran berikutnya
     open(STATE, "w").write(str(max(int(r[0]) for r in rows)))
 
 
