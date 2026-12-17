@@ -22,7 +22,9 @@ Keputusan:
 Pemakaian (root):
   cf-guard.py run              DRY-RUN: tampilkan rencana, tidak mengubah apa pun
   cf-guard.py run --apply      terapkan otomatis + ajukan kasus ragu-ragu ke persetujuan admin (SOC-IR)
-  cf-guard.py poll [--loop]    bot SOC (perintah /ringkas, /ip, /blok, ...); tidak memproses tombol persetujuan
+  cf-guard.py poll [--loop]    bot SOC (perintah /ringkas, /ip, /cek, /blok, ...); tidak memproses tombol persetujuan
+  cf-guard.py tautan           teks laporan soc_ir dari STDIN -> STDOUT dengan /cek_KODE dan /blok_KODE di baris IP
+                               (dipanggil soc_ir-kirim.sh)
   cf-guard.py block <ip> --ttl DETIK [--oleh X]   blokir T1 ber-TTL (dipanggil SOC-IR lewat bg-root cf-block)
   cf-guard.py approve <id> | reject <id>          eksekusi/tolak usulan (dipanggil SOC-IR lewat bg-root cf-approve setelah admin setuju)
   cf-guard.py status           entri aktif, pending, riwayat
@@ -45,6 +47,10 @@ Konfigurasi /etc/bodyguard/cloudflare.env (root:root 600):
   CG_HMAC_KEY=<openssl rand -hex 32>  (kunci Attack ID, yaitu kode pendek IP)
   CG_GERBANG=<perintah untuk mengajukan persetujuan, bawaan: runuser -u guard -- /opt/bodyguard/bin/bodyguard propose cf>
   CG_VIEW_CHATS=<chat id grup SOC, boleh lebih dari satu dipisah koma> (boleh bertanya; blokir hanya CG_APPROVER_IDS)
+
+/cek (11 Des 2026): approver meminta cek mendalam satu IP. Bot hanya menulis permintaan ke /var/lib/soc_ir/cek/KODE.req
+lalu menyalakan soc_ir-cek@KODE.service (cek-ip.py mengumpulkan fakta dari semua log, soc_ir memberi saran AI dalam
+sandbox yang sama dengan laporan 6-jaman). Hasil dikirim ke chat peminta. Blokir tetap lewat /blok_KODE + tombol persetujuan.
 """
 
 import argparse
@@ -83,6 +89,9 @@ LOG = "/var/log/cf-guard.log"
 CF_API = "https://api.cloudflare.com/client/v4"
 TG_API = "https://api.telegram.org"
 TAG = "cg"
+CEK_DIR = "/var/lib/soc_ir/cek"           # permintaan /cek untuk soc_ir-cek@KODE.service
+CEK_MAKS_PER_JAM = 6                       # jatah Claude Pro dan baca semua log: dibatasi
+LAPORAN_GLOB = "/var/log/soc_ir/laporan-*.txt"
 LIST_FULL_RATIO = 0.95      # mulai buang entri tertua bila list >= 95% kapasitas
 MAX_NEW_IP, MAX_NEW_PATH = 50, 10
 EXPR_MAX = 3800
@@ -705,7 +714,8 @@ def cmd_run(env, a):
 BOT_CMDS = [
     ("start", "Menu utama"), ("help", "Daftar perintah"),
     ("ringkas", "Ringkasan serangan terbaru"), ("top", "Top IP berbahaya, mis. /top 15"),
-    ("ip", "Detail IP, mis. /ip 1.2.3.4"), ("blok", "Blokir IP (perlu konfirmasi), mis. /blok 1.2.3.4"),
+    ("ip", "Detail IP, mis. /ip 1.2.3.4"), ("cek", "Cek mendalam IP + saran AI (approver), mis. /cek 1.2.3.4"),
+    ("blok", "Blokir IP (perlu konfirmasi), mis. /blok 1.2.3.4"),
     ("unblok", "Lepas blokir IP, mis. /unblok 1.2.3.4"), ("aktif", "Daftar blokir aktif"),
     ("pending", "Permintaan yang menunggu persetujuan"), ("laporan", "Laporan soc_ir terakhir"),
     ("status", "Status cf-guard"), ("freeze", "Bekukan semua perubahan cf-guard"),
@@ -716,7 +726,8 @@ IP_IN_RE = re.compile(r"\A[0-9A-Fa-f:.]{2,45}\Z")
 def help_text():
     return ("Bot SOC kampus.\n\n"
             "Perintah (ketuk untuk menjalankan):\n" + "\n".join("/%s - %s" % c for c in BOT_CMDS) +
-            "\n\nKode setelah /ip_ dan /blok_ adalah kode pendek IP, cukup diketuk.\n"
+            "\n\nKode setelah /ip_, /cek_, dan /blok_ adalah kode pendek IP, cukup diketuk.\n"
+            "/cek membaca semua log untuk satu IP dan meminta saran AI; hasilnya datang 1-5 menit kemudian.\n"
             "Blokir dan lepas blokir harus disetujui admin lewat tombol di bot persetujuan. "
             "FREEZE hanya bisa dicabut dari konsol server.")
 
@@ -758,6 +769,130 @@ def strict_ip(arg):
     return str(a)
 
 
+# ---------------------------------------------------------------- /cek dan tautan kode di laporan soc_ir
+IP_CARI = re.compile(r"(?<![0-9A-Za-z:.])((?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{0,4}){2,7})"
+                     r"(?![0-9A-Za-z:]|\.[0-9A-Za-z])")
+
+
+def ip_dalam(teks):
+    """Alamat IP utuh yang disebut di teks (urut, tanpa dobel). Jam seperti 10:34:17 tidak lolos strict_ip."""
+    out = []
+    for m in IP_CARI.finditer(teks or ""):
+        ip = strict_ip(m.group(1))
+        if ip and ip not in out:
+            out.append(ip)
+    return out
+
+
+def laporan_ips():
+    """IP di laporan soc_ir terbaru, supaya /cek_KODE dan /blok_KODE di laporan itu bisa diketuk."""
+    fs = sorted(glob.glob(LAPORAN_GLOB))
+    if not fs:
+        return []
+    try:
+        return ip_dalam(open(fs[-1], errors="replace").read(20000))[:50]
+    except OSError:
+        return []
+
+
+def ingat_ip(st, ip):
+    """IP yang dicek lewat /ip atau /cek diingat 7 hari supaya kodenya bisa diketuk."""
+    t = now()
+    cek = st.setdefault("cek_ips", {})
+    cek[ip] = t
+    for k in [k for k, v in cek.items() if t - v > 7 * 86400]:
+        del cek[k]
+
+
+def tautkan(teks, key, st, wl, akhiran=""):
+    """Beri /cek_KODE dan /blok_KODE (atau /unblok_KODE) di bawah baris '•' yang memuat IP, dan ubah
+    'Saran: /blok IP' (tidak bisa diketuk karena IP-nya ikut hilang) menjadi tautan kode."""
+    out = []
+    for baris in teks.split("\n"):
+        s = baris.strip()
+        m = re.match(r"(?i)\ASaran(?:\s+blokir\s*:|\s*:\s*/blok\b)\s*(.+?)\s*\Z", s)   # hanya baris saran blokir
+        if m:
+            ips = [ip for ip in ip_dalam(m.group(1)) if not in_nets(ip, wl)]
+            if ips:
+                out.append("Saran blokir: %s" % ", ".join(ips[:3]))
+                for ip in ips[:3]:
+                    k = attack_id(key, ip)
+                    out.append("   cek dulu /cek_%s%s · blokir /blok_%s%s" % (k, akhiran, k, akhiran))
+                continue
+        out.append(baris)
+        if s.startswith("\u2022"):
+            for ip in [ip for ip in ip_dalam(s) if not in_nets(ip, wl)][:2]:
+                k = attack_id(key, ip)
+                b = list_value(ip) in st["ips"]
+                out.append("   /cek_%s%s · /%sblok_%s%s" % (k, akhiran, "un" if b else "", k, akhiran))
+    return "\n".join(out)
+
+
+def cek_berjalan():
+    """Nama unit soc_ir-cek@ yang sedang berjalan."""
+    try:
+        r = subprocess.run(["systemctl", "list-units", "--plain", "--no-legend", "--all",
+                            "--state=activating,active,deactivating", "soc_ir-cek@*"],
+                           capture_output=True, text=True, timeout=15)
+        return [l.split()[0] for l in r.stdout.splitlines() if l.strip()]
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def nyalakan_cek(kode):
+    """(berhasil, pesan galat). Tidak menunggu: unit berjalan sendiri lalu mengirim hasil ke chat."""
+    try:
+        r = subprocess.run(["systemctl", "start", "--no-block", "soc_ir-cek@%s.service" % kode],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, e.__class__.__name__
+    return r.returncode == 0, clean(r.stderr, 150)
+
+
+def mulai_cek(key, st, ip, chat, uid, diblokir):
+    t = now()
+    jejak = [x for x in st.get("cek_log", []) if t - x < 3600]
+    if len(jejak) >= CEK_MAKS_PER_JAM:
+        return "Sudah %d kali /cek dalam satu jam terakhir. Coba lagi nanti." % len(jejak)
+    if not os.path.isdir(CEK_DIR):
+        return "Fitur /cek belum terpasang lengkap: folder %s tidak ada (jalankan ulang pasang-cek-ip.sh)." % CEK_DIR
+    jalan = cek_berjalan()
+    if jalan:
+        return "Masih ada pengecekan yang berjalan (%s). Tunggu hasilnya dulu, biasanya 1-5 menit." % clean(", ".join(jalan), 80)
+    kode = attack_id(key, ip)
+    req = os.path.join(CEK_DIR, kode + ".req")
+    try:
+        with open(req + ".tmp", "w") as f:
+            json.dump({"ip": ip, "kode": kode, "chat": str(chat), "uid": str(uid), "waktu": int(t)}, f)
+        os.chmod(req + ".tmp", 0o600)
+        os.replace(req + ".tmp", req)
+    except OSError as e:
+        log("CEK: gagal menulis permintaan %s: %s" % (kode, e))
+        return "Gagal menulis permintaan cek (%s)." % e.__class__.__name__
+    ok, galat = nyalakan_cek(kode)
+    if not ok:
+        log("CEK: gagal menyalakan soc_ir-cek@%s: %s" % (kode, galat))
+        return "Gagal memulai pengecekan (%s). Cek di server: systemctl status soc_ir-cek@%s" % (galat or "?", kode)
+    st["cek_log"] = jejak + [t]
+    ingat_ip(st, ip)
+    log("CEK: %s (kode %s) diminta %s" % (ip, kode, clean(uid, 20)))
+    return ("Mulai cek %s (kode %s)%s.\nSemua log dibaca dulu, lalu AI memberi saran. Hasilnya dikirim ke chat ini "
+            "dalam 1-5 menit." % (ip, kode, ", saat ini sedang diblokir" if diblokir else ""))
+
+
+def baca_env_lain(path):
+    """KUNCI=nilai dari berkas env lain (tanpa eksekusi), mis. /etc/web-integrity.env."""
+    d = {}
+    try:
+        for line in open(path, encoding="utf-8", errors="replace"):
+            m = re.match(r"^\s*([A-Z_][A-Z0-9_]*)\s*=\s*\"?([^\"\n]*)\"?\s*$", line)
+            if m:
+                d[m.group(1)] = m.group(2).strip()
+    except OSError:
+        pass
+    return d
+
+
 class Bot(object):
     def __init__(self, env, tg):
         self.env, self.tg = env, tg
@@ -768,7 +903,8 @@ class Bot(object):
 
     def refresh(self, st):
         self.src, self.rows = read_rows()
-        self.idmap = {attack_id(self.tg.key, ip): ip for ip in list(self.rows) + list(st["ips"])}
+        ips = (list(self.rows) + [v.split("/")[0] for v in st["ips"]] + list(st.get("cek_ips", {})) + laporan_ips())
+        self.idmap = {attack_id(self.tg.key, ip): ip for ip in ips}
 
     def reply(self, chat, text):
         return kirim(text, chat)
@@ -778,8 +914,9 @@ class Bot(object):
 
     def line(self, r, st):
         ip = r["ip"]
-        return "%s  skor %d  %s  %s%s\n   /ip_%s" % (ip, r["skor"], clean(r.get("label", ""), 30), clean(r.get("isp", ""), 25),
-                                                    "  [DIBLOKIR]" if self.blocked(st, ip) else "", attack_id(self.tg.key, ip))
+        k = attack_id(self.tg.key, ip)
+        return "%s  skor %d  %s  %s%s\n   /ip_%s  /cek_%s" % (ip, r["skor"], clean(r.get("label", ""), 30), clean(r.get("isp", ""), 25),
+                                                           "  [DIBLOKIR]" if self.blocked(st, ip) else "", k, k)
 
     def ranked(self):
         wl = whitelist()
@@ -805,7 +942,7 @@ class Bot(object):
             return
         head, _, arg = text.partition(" ")
         head = head.split("@", 1)[0].lower()
-        m2 = re.match(r"\A/(ip|blok|unblok)_([a-z2-7]{6})\Z", head)
+        m2 = re.match(r"\A/(ip|cek|blok|unblok)_([a-z2-7]{6})\Z", head)
         if m2:
             head, arg = "/" + m2.group(1), m2.group(2)
         self.refresh(st)
@@ -839,18 +976,27 @@ class Bot(object):
             aid = attack_id(self.tg.key, ip)
             b = self.blocked(st, ip)
             if not r:
-                return self.reply(chat, "%s (kode %s)\nTidak ada di data ip-report terakhir.%s\n%s" % (
-                    ip, aid, " Sedang diblokir." if b else "", "/unblok_%s" % aid if b else "/blok_%s" % aid))
+                ingat_ip(st, ip)        # supaya /cek_KODE dan /blok_KODE di bawah bisa diketuk
+                return self.reply(chat, "%s (kode %s)\nTidak ada di data ip-report terakhir.%s\nCek mendalam + saran AI: /cek_%s\n%s" % (
+                    ip, aid, " Sedang diblokir." if b else "", aid, "/unblok_%s" % aid if b else "/blok_%s" % aid))
             txt = ("IP %s (kode %s)\nSkor %d · %s\nISP: %s · AbuseIPDB: %s\nPermintaan: %s · aktif %s s/d %s\n"
                    "Rincian: recon %s, injeksi %s, login %s, xmlrpc %s, unggah %s, admin %s, php_data %s, webshell %s (berhasil %s)\n"
-                   "Akun: %s\nSaran: %s\nStatus: %s\n\n%s") % (
+                   "Akun: %s\nSaran: %s\nStatus: %s\n\nCek mendalam + saran AI: /cek_%s\n%s") % (
                 ip, aid, r["skor"], clean(r.get("label"), 40), clean(r.get("isp"), 40), r.get("abuse") or "-",
                 r.get("request"), clean(r.get("pertama"), 22), clean(r.get("terakhir"), 22),
                 r.get("recon"), r.get("injeksi"), r.get("login"), r.get("xmlrpc"), r.get("unggah"), r.get("admin"),
                 r.get("php_data"), r.get("webshell"), r.get("webshell_sukses"), clean(r.get("akun") or "-", 120),
-                clean(r.get("saran"), 120), "sedang diblokir di Cloudflare" if b else "belum diblokir",
+                clean(r.get("saran"), 120), "sedang diblokir di Cloudflare" if b else "belum diblokir", aid,
                 ("Lepas blokir: /unblok_%s" % aid) if b else ("Blokir: /blok_%s" % aid))
             return self.reply(chat, txt)
+        if head == "/cek":
+            if not approver:
+                return self.reply(chat, "Hanya approver yang boleh memakai /cek (memakai jatah Claude Pro dan membaca semua log).")
+            ip = self.resolve(arg)
+            if not ip:
+                return self.reply(chat, "Tulis /cek 1.2.3.4 atau ketuk /cek_kode dari /ringkas, /ip, atau laporan soc_ir. "
+                                        "Alamatnya harus utuh (bukan 1.2.3. atau CIDR).")
+            return self.reply(chat, mulai_cek(self.tg.key, st, ip, chat, uid, self.blocked(st, ip)))
         if head in ("/blok", "/unblok"):
             if not approver:
                 return self.reply(chat, "Hanya approver yang boleh memblokir atau melepas blokir.")
@@ -905,10 +1051,15 @@ class Bot(object):
             return self.reply(chat, "Menunggu persetujuan: %d\n%s" % (len(st["pending"]), "\n".join(
                 "- %s %s (%s)" % (p["kind"], p["value"], clean(p["info"], 60)) for p in st["pending"].values()) or "-"))
         if head == "/laporan":
-            fs = sorted(glob.glob("/var/log/soc_ir/laporan-*.txt"))
+            fs = sorted(glob.glob(LAPORAN_GLOB))
             if not fs:
                 return self.reply(chat, "Belum ada laporan soc_ir (dibuat tiap 6 jam).")
-            return self.reply(chat, "%s\n\n%s" % (os.path.basename(fs[-1]), open(fs[-1], errors="replace").read()[:3600]))
+            isi = open(fs[-1], errors="replace").read()[:3300]
+            try:
+                isi = tautkan(isi, self.tg.key, st, whitelist())
+            except Exception as e:      # tautan hanya pelengkap; laporan tetap dikirim
+                log("bot: tautan laporan gagal: %s" % e.__class__.__name__)
+            return self.reply(chat, "%s\n\n%s" % (os.path.basename(fs[-1]), isi))
         if head == "/status":
             last = ""
             try:
@@ -958,6 +1109,16 @@ def cmd_poll(env, a):
         tg.call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in BOT_CMDS]})
     except RuntimeError as e:
         log("setMyCommands: %s" % e)
+    try:
+        u = (tg.call("getMe", {}) or {}).get("username") or ""
+        if re.match(r"\A[A-Za-z0-9_]{5,32}\Z", u):
+            with kunci_state():
+                st = load_state()
+                if st.get("bot_username") != u:
+                    st["bot_username"] = u
+                    save_state(st)
+    except RuntimeError as e:
+        log("getMe: %s" % e)
     end = now() + (10 ** 9 if a.loop else 50)
     while now() < end:
         try:
@@ -1088,6 +1249,28 @@ def cmd_rollback(env, a):
     print("Catatan: entri di state tidak diubah; jalankan 'remove' untuk entri yang ingin dibuang permanen.")
 
 
+def cmd_tautan(env, a):
+    """Dipanggil soc_ir-kirim.sh: teks laporan dari STDIN, keluar dengan /cek_KODE dan /blok_KODE di baris IP.
+    Bila laporan dikirim bot lain (token web-integrity.env berbeda), perintah diberi akhiran @namabot supaya
+    sampai ke bot SOC ini di grup. Gagal apa pun = teks dikembalikan apa adanya."""
+    teks = sys.stdin.read()
+    key = (env.get("CG_HMAC_KEY") or "").encode()
+    try:
+        if len(key) < 32:
+            raise ValueError("CG_HMAC_KEY")
+        st = load_state()
+        akhiran = ""
+        wi = baca_env_lain("/etc/web-integrity.env")
+        nama = st.get("bot_username") or ""
+        if wi.get("TELEGRAM_BOT_TOKEN") and wi.get("TELEGRAM_BOT_TOKEN") != env.get("CG_TG_TOKEN") and \
+                re.match(r"\A[A-Za-z0-9_]{5,32}\Z", nama):
+            akhiran = "@" + nama
+        hasil_teks = tautkan(teks, key, st, whitelist(), akhiran)
+    except Exception:
+        hasil_teks = teks
+    sys.stdout.write(hasil_teks)
+
+
 def cmd_remove(env, a):
     with kunci_state():
         st = load_state()
@@ -1116,6 +1299,7 @@ def main():
         d.add_argument("--oleh", default="konsol")
     sub.add_parser("freeze")
     sub.add_parser("unfreeze")
+    sub.add_parser("tautan")
     argv = sys.argv[1:]
     if not argv or argv[0].startswith("-") and argv[0] not in ("-h", "--help"):
         argv = ["run"] + argv          # "cf-guard.py --apply" == "cf-guard.py run --apply"
@@ -1131,6 +1315,7 @@ def main():
     try:
         {"run": cmd_run, "poll": cmd_poll, "status": cmd_status, "rollback": cmd_rollback, "remove": cmd_remove,
          "block": cmd_block, "approve": lambda e, x: cmd_decide(e, x, True), "reject": lambda e, x: cmd_decide(e, x, False),
+         "tautan": cmd_tautan,
          }.get(a.cmd or "run")(env, a if a.cmd else argparse.Namespace(apply=False))
     except RuntimeError as e:
         log("GAGAL (tidak ada perubahan lanjutan): %s" % e)

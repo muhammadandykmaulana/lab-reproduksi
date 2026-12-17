@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # backup-verify.sh - Modul M4: memastikan backup benar-benar BISA DIPAKAI, bukan sekadar ada.
 # v2: dump PostgreSQL dikenali; izin berkas backup dirapikan otomatis ke 600; uji pulih hanya memakai dump MariaDB yang utuh
+# v3 (7 Des 2026): dump pg_dumpall ("cluster dump", mis. supabase_pg) dikenali sebagai PostgreSQL; uji pulih melewati
+#     dump yang memuat CREATE DATABASE/USE/GRANT/SET GLOBAL lalu memakai dump berikutnya; FAIL "backup basi" untuk
+#     database yang sudah tidak ada atau masuk SKIP_DBS diberi penjelasan dan cara menyelesaikannya.
 # Rancangan: Skripsi Bab III bagian D.8 dan Gambar 3.3 (verifikasi sebelum pengiriman dan rotasi).
 # Pemeriksaan per kelompok berkas (nama tanpa tanggal, mis. "jurnal-web.zip", "wp_utama.sql.gz"):
 #   umur berkas terbaru < MAX_JAM (30); keutuhan (gzip -t, tar -tzf, unzip -tq, penutup "Dump completed" pada dump SQL);
@@ -58,10 +61,31 @@ awal_cocok() {  # $1 berkas .gz, $2 jumlah byte awal, $3 pola grep -E (tidak pek
   grep -qiE -- "$3" <<< "$isi"
 }
 
+baris_bahaya() {  # $1 dump .sql.gz; cetak baris pertama yang bisa menimpa database lain (kosong = aman dipulihkan)
+  (set +o pipefail; zcat -- "$1" 2>/dev/null | grep -m1 -iE '^(CREATE DATABASE|USE `|GRANT |SET GLOBAL)')
+}
+
+DAFTAR_DB=""   # diisi sekali, hanya bila ada backup database yang basi
+saran_basi() {  # $1 kelompok (mis. nama_db.sql.gz), $2 berkas terbaru; cetak penjelasan untuk backup database yang basi
+  local nm=${1%.sql.gz} pola my
+  [ "$1" != "$nm" ] || return 0
+  awal_cocok "$2" 4000 'PostgreSQL database (cluster )?dump' && return 0      # dump PostgreSQL: bukan database MariaDB
+  set -f; for pola in ${SKIP_DBS:-}; do case "$nm" in $pola) set +f
+    echo ". Database $nm masuk SKIP_DBS di /etc/web-integrity.env, jadi memang tidak dibackup lagi; arsipkan backup lamanya ke luar $DB atau isi BV_LEWATI=\"$1\""; return 0;; esac; done; set +f
+  if [ -z "$DAFTAR_DB" ]; then
+    my=$(command -v mariadb || command -v mysql) || return 0
+    DAFTAR_DB=$("$my" -N -B -e "SHOW DATABASES" 2>/dev/null) || DAFTAR_DB=""
+    [ -n "$DAFTAR_DB" ] || { DAFTAR_DB="-"; return 0; }
+  fi
+  [ "$DAFTAR_DB" = "-" ] && return 0
+  grep -qxF -- "$nm" <<< "$DAFTAR_DB" && return 0
+  echo ". Database $nm sudah tidak ada di MariaDB; bila memang sengaja dihapus, arsipkan backup terakhirnya ke luar $DB supaya verifikasi dan rotasi jalan lagi"
+}
+
 cek_isi() {  # $1 = berkas; cetak alasan bila rusak, kode 0 bila utuh
   case "$1" in
     *.sql.gz) gzip -t "$1" 2>/dev/null || { echo "gzip rusak"; return 1; }
-              zcat "$1" 2>/dev/null | tail -c 400 | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "dump terpotong atau kosong (tidak ada baris penutup)"; return 1; };;
+              zcat "$1" 2>/dev/null | tail -c 400 | grep -qE 'Dump completed|PostgreSQL database (cluster )?dump complete' || { echo "dump terpotong atau kosong (tidak ada baris penutup)"; return 1; };;
     *.tar.gz|*.tgz) tar -tzf "$1" >/dev/null 2>&1 || { echo "tar.gz rusak"; return 1; };;
     *.gz)     gzip -t "$1" 2>/dev/null || { echo "gzip rusak"; return 1; };;
     *.zip)    if [ "$PENUH" != 1 ] && [ -z "${BERKAS_MODE:-}" ] && [ "$(stat -c %s "$1")" -gt "$BESAR" ]; then
@@ -70,7 +94,7 @@ cek_isi() {  # $1 = berkas; cetak alasan bila rusak, kode 0 bila utuh
                 echo "daftar isi terbaca ($n berkas), uji penuh tiap Jumat (--penuh)"; return 0
               fi
               unzip -tq "$1" >/dev/null 2>&1 || { echo "zip rusak (unzip -t gagal)"; return 1; };;
-    *.sql)    tail -c 400 "$1" | grep -qE 'Dump completed|PostgreSQL database dump complete' || { echo "tidak ada penutup 'Dump completed'"; return 1; };;
+    *.sql)    tail -c 400 "$1" | grep -qE 'Dump completed|PostgreSQL database (cluster )?dump complete' || { echo "tidak ada penutup 'Dump completed'"; return 1; };;
   esac
   return 0
 }
@@ -100,7 +124,10 @@ for dir in "$WEB" "$DB" "$VPS"; do
     IFS=$'\t' read -r _ t sz mode f <<< "${baris[0]}"
     umur=$(( ( $(date +%s) - ${t%.*} ) / 3600 ))
     masalah=""
-    [ "$umur" -ge "$MAX_JAM" ] && { fail "$g: backup terbaru sudah ${umur} jam, lewat batas ${MAX_JAM} jam ($(basename "$f"))"; masalah=1; }
+    if [ "$umur" -ge "$MAX_JAM" ]; then
+      saran=""; [ "$dir" = "$DB" ] && saran=$(saran_basi "$g" "$f")
+      fail "$g: backup terbaru sudah ${umur} jam, lewat batas ${MAX_JAM} jam ($(basename "$f"))$saran"; masalah=1
+    fi
     alasan=$(cek_isi "$f") || { fail "$(basename "$f"): $alasan"; masalah=1; }
     # rasio ukuran terhadap rata-rata hingga 7 backup sebelumnya
     if [ "${#baris[@]}" -gt 1 ]; then
@@ -121,12 +148,15 @@ if [ "$RESTORE" -eq 1 ]; then
   echo "-- uji pulih tingkat 1 (restore drill)"
   MYSQL=$(command -v mariadb || command -v mysql) || { fail "klien mariadb/mysql tidak ada, uji pulih dilewati"; MYSQL=""; }
   # dump MariaDB utuh terbaru; dump PostgreSQL dan salinan uji dilewati
+  # pg_dumpall menulis "PostgreSQL database cluster dump" di awal; dump yang bisa menimpa database lain dilewati (pakai berikutnya)
   dump=${RESTORE_DUMP:-$(for d in $(ls -t "$DB"/*.sql.gz 2>/dev/null); do
     case "$(basename "$d")" in *-uji_*|*-zz_restore_test_*) continue;; esac
-    awal_cocok "$d" 4000 'PostgreSQL database dump' && continue
-    cek_isi "$d" >/dev/null && { echo "$d"; break; }; done)}
+    awal_cocok "$d" 4000 'PostgreSQL database (cluster )?dump' && continue
+    cek_isi "$d" >/dev/null || continue
+    [ -n "$(baris_bahaya "$d")" ] && { echo "[INFO] $(basename "$d") dilewati: memuat CREATE DATABASE/USE/GRANT/SET GLOBAL" >&2; continue; }
+    echo "$d"; break; done)}
   if [ -n "$MYSQL" ] && [ -n "$dump" ] && [ -f "$dump" ]; then
-    if (set +o pipefail; zcat -- "$dump" 2>/dev/null | grep -m1 -iE '^(CREATE DATABASE|USE `|GRANT |SET GLOBAL)') | grep -q .; then
+    if [ -n "${RESTORE_DUMP:-}" ] && [ -n "$(baris_bahaya "$dump")" ]; then
       fail "$(basename "$dump") memuat CREATE DATABASE/USE/GRANT/SET GLOBAL, sengaja tidak dipulihkan supaya database asli tidak tertimpa"
     else
       TMPDB="zz_restore_test_$$"

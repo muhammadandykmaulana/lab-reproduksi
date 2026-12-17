@@ -14,7 +14,8 @@ export LC_ALL=C
 [ "$(id -u)" -eq 0 ] || { echo "Jalankan sebagai root (sudo)."; exit 1; }
 DIR=/root/hardening-db; mkdir -p "$DIR"; chmod 700 "$DIR"; umask 077
 TS=$(date +%F-%H%M%S)
-SISTEM="'root','mysql.sys','mariadb.sys','mysql.session','mysql.infoschema','debian-sys-maint'"
+# akun sistem MariaDB: tidak pernah disentuh ('mysql'@'localhost' = akun admin bawaan paket Debian/Ubuntu lewat unix_socket)
+SISTEM="'root','mysql','mysql.sys','mariadb.sys','mysql.session','mysql.infoschema','debian-sys-maint'"
 q() { mysql -N -B -r -e "$1"; }
 AKUN_SQL="SELECT CONCAT('''',User,'''@''',Host,'''') FROM mysql.user"
 
@@ -23,6 +24,27 @@ norm() {  # user@host atau 'user'@'host' -> 'user'@'host'
   if [[ $a =~ ^\'[^\']+\'@\'[^\']+\'$ ]]; then echo "$a"; return 0; fi
   [[ $a == *@* ]] || { echo "Format akun: user@host, contoh wpuser@localhost" >&2; return 1; }
   echo "'${a%@*}'@'${a##*@}'"
+}
+
+db_dari_berkas() {  # nama database yang tertulis di berkas konfigurasi aplikasi (wp-config, OJS, SLiMS, Laravel, EPrints, CodeIgniter)
+  python3 -I - "$@" <<'PY' 2>/dev/null
+import re, sys
+pola = [r"DB_NAME['\"]\s*,\s*['\"]([^'\"]+)", r"DB_DATABASE\s*=\s*['\"]?([A-Za-z0-9_]+)",
+        r"['\"](?:database|dbname)['\"]\s*(?:=>|\]\s*=)\s*['\"]([^'\"]+)", r"\{dbname\}\s*=\s*['\"]([^'\"]+)"]
+for f in sys.argv[1:]:
+    try:
+        t = open(f, errors="replace").read()
+    except OSError:
+        continue
+    for p in pola:
+        for m in re.findall(p, t):
+            print(m)
+    if f.endswith("config.inc.php"):     # OJS: name = ... di bagian [database]
+        m = re.search(r"^\[database\](.*?)(?=^\[)", t, re.S | re.M)
+        if m:
+            for n in re.findall(r"^\s*name\s*=\s*\"?([A-Za-z0-9_]+)", m.group(1), re.M):
+                print(n)
+PY
 }
 
 rencana() {  # menulis $DIR/rencana.tsv: grantee, hak global, grant option, hak per-DB, dipakai di, aksi, db
@@ -49,10 +71,20 @@ rencana() {  # menulis $DIR/rencana.tsv: grantee, hak global, grant option, hak 
     gr=$(awk -F'\t' -v g="$g" '$1==g{print $3}' <<<"$glob")
     sc=$(awk -F'\t' -v g="$g" '$1==g{print $2}' <<<"$sch")
     where=$(awk -F: -v u="$u" '$NF==u{print $1}' <<<"$pakai" | head -3 | paste -sd' ' -)
+    # database yang benar-benar dipakai akun ini: dari berkas konfigurasi situs + database bernama sama.
+    # Yang belum punya hak per-DB diberi dulu sebelum hak global dicabut, supaya situs tidak putus.
+    local perlu cfgdb d
+    cfgdb=$(db_dari_berkas $(awk -F: -v u="$u" '$NF==u && $1 ~ /^\/(var\/www|opt)\//{print $1}' <<<"$pakai"))
+    perlu=""
+    for d in $cfgdb $u; do
+      grep -qxF -- "$d" <<<"$dbs" || continue
+      [[ ",$sc," == *",$d,"* ]] && continue
+      [[ ",$perlu," == *",$d,"* ]] || perlu=${perlu:+$perlu,}$d
+    done
     db=""
     if [ -z "$gp" ] && [ "$gr" != YES ]; then aksi=aman
+    elif [ -n "$perlu" ]; then aksi=cabut+db; db=$perlu
     elif [ -n "$sc" ]; then aksi=cabut
-    elif grep -qxF -- "$u" <<<"$dbs"; then aksi=cabut+db; db=$u
     else aksi=lewati; fi
     grep -qxF -- "$g" <<<"$kunci" && where="(TERKUNCI) ${where}"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$g" "${gp:--}" "${gr:-NO}" "${sc:--}" "${where:-TIDAK DITEMUKAN}" "$aksi" "${db:--}" >> "$DIR/rencana.tsv"
@@ -70,11 +102,15 @@ tampil() {
     case "$aksi" in
       aman)     echo "   rencana    : sudah aman (tidak punya hak global)";;
       cabut)    echo "   rencana    : CABUT hak global; hak per-DB tetap";;
-      cabut+db) echo "   rencana    : GRANT ALL ON \`$db\`.* dulu (supaya situs tetap jalan), lalu CABUT hak global";;
-      lewati)   echo "   rencana    : DILEWATI - tidak punya hak per-DB dan tidak ada DB bernama sama; tentukan manual";;
+      cabut+db) echo "   rencana    : beri hak penuh pada database $db dulu (supaya situs tetap jalan), lalu CABUT hak global";;
+      lewati)   echo "   rencana    : DILEWATI - tidak ada database yang jelas dipakai akun ini; tentukan manual";;
     esac
     case "$g" in *"@'localhost'"|*"@'127.0.0.1'"|*"@'::1'") ;;
-      *) echo "   catatan    : host remote; sejak bind 127.0.0.1 akun ini tidak bisa dipakai, jadi calon dikunci";; esac
+      *) if [ "$(q 'SELECT @@bind_address')" = 127.0.0.1 ]; then
+           echo "   catatan    : host remote, tetapi MariaDB hanya mendengarkan 127.0.0.1: akun ini tidak bisa dipakai, calon dikunci"
+         else
+           echo "   catatan    : host remote dan MariaDB juga mendengarkan IP lain ($(q 'SELECT @@bind_address')): akun ini BISA dipakai dari luar bila port 3306 terbuka"
+         fi;; esac
     case "$where" in *"TIDAK DITEMUKAN"*) echo "   catatan    : nama akun tidak ditemukan di konfigurasi, jadi calon dikunci (kunci dulu, jangan langsung dihapus)";; esac
   done < "$DIR/rencana.tsv"
   echo; echo "== Pemeriksaan umum =="
@@ -91,8 +127,11 @@ buat_sql() {  # $1 baris rencana, $2 berkas terapkan, $3 berkas undo
   IFS=$'\t' read -r g gp gr sc where aksi db <<<"$1"
   case "$aksi" in cabut|cabut+db) ;; *) return 0;; esac
   if [ "$aksi" = cabut+db ]; then
-    echo "GRANT ALL PRIVILEGES ON \`$db\`.* TO $g;" >> "$2"
-    echo "REVOKE ALL PRIVILEGES ON \`$db\`.* FROM $g;" >> "$3"
+    local d
+    for d in ${db//,/ }; do
+      echo "GRANT ALL PRIVILEGES ON \`$d\`.* TO $g;" >> "$2"
+      echo "REVOKE ALL PRIVILEGES ON \`$d\`.* FROM $g;" >> "$3"
+    done
   fi
   if [ "$gp" != - ]; then
     echo "REVOKE ALL PRIVILEGES ON *.* FROM $g;" >> "$2"

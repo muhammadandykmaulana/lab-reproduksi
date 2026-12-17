@@ -12,7 +12,8 @@
 # Keluaran: [ OK ] [WARN] [FAIL] [INFO]. Kode keluar 1 bila ada FAIL. Kirim ke Telegram lewat notify-run.sh.
 # Berkas pendukung (opsional):
 #   /var/opt/script/known_admins.txt   satu per baris: namadb:login
-#   /var/opt/db-integrity/trusted_ips.txt   rentang IP tepercaya (CIDR), satu per baris
+#   /var/opt/db-integrity/trusted_ips.txt   rentang IP tepercaya (CIDR), satu per baris; IP_KANTOR dan IP_KANTOR_TETAP
+#                                           di /etc/web-integrity.env selalu dianggap tepercaya
 # Koneksi: root lewat unix socket. Bila perlu sandi, isi /root/.my.cnf atau DB_DEFAULTS=/path/berkas.cnf
 # Database yang diperiksa (pola glob, pisahkan spasi):
 #   DBI_LEWATI  bawaan "uji_* zz_restore_test_*": salinan uji (salin-uji.py) dan sisa uji pulih tidak ikut jadwal harian
@@ -59,12 +60,15 @@ mkdir -p "$BASE"; chmod 700 "$BASE"
 NOW=$(mktemp -d /run/dbi.XXXXXX 2>/dev/null || mktemp -d); trap 'rm -rf "$NOW"' EXIT
 
 # Pola konten judi dan injeksi JavaScript (REGEXP MariaDB, tidak peka huruf besar)
-POLA='slot ?gacor|judi ?online|togel|maxwin|mahjong ?ways|mahyong|rtp ?live|situs ?slot|scatter ?hitam|bandar ?(slot|togel)|eval\\(atob|string\\.fromcharcode\\(|<iframe[^>]{0,200}(display: ?none|width=.?0)'
+# iframe tersembunyi: width=0 sebagai atribut sendiri. "[^a-z-]" di depan width supaya marginwidth="0" (bawaan sematan
+# Google Maps) tidak ikut dianggap sisipan (temuan 8 Des: halaman Contact BAAK).
+POLA='slot ?gacor|judi ?online|togel|maxwin|mahjong ?ways|mahyong|rtp ?live|situs ?slot|scatter ?hitam|bandar ?(slot|togel)|eval\\(atob|string\\.fromcharcode\\(|<iframe[^>]{0,200}(display: ?none|[^a-z-]width=.?0)'
 TGL=""; [ "$DAYS" != "0" ] && TGL="$DAYS"
 
 # Prefiks IP: IPv4 per /24, IPv6 per /64
 prefix() { case "$1" in *:*) echo "$1" | awk -F: '{printf "%s:%s:%s:%s::/64\n",$1,$2,$3,$4}';; *.*.*.*) echo "${1%.*}.0/24";; *) echo "$1";; esac; }
-trusted() {  # 0 bila IP masuk rentang tepercaya
+trusted() {  # 0 bila IP masuk rentang tepercaya: IP admin (IP_KANTOR, IP_KANTOR_TETAP) atau isi trusted_ips.txt
+  case " ${IP_KANTOR:-} ${IP_KANTOR_TETAP:-} " in *" $1 "*) return 0;; esac
   [ -s "$TRUSTED" ] || return 1
   python3 -I - "$1" "$TRUSTED" <<'PY' 2>/dev/null
 import ipaddress, sys

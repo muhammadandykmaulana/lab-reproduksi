@@ -6,6 +6,12 @@
 #  - aksi bodyguard yang ditampilkan hanya 6 jam terakhir (aksi lama, mis. salah tanda yang sudah dibereskan, tidak ikut).
 #  - status-sekarang.txt: keadaan langsung saat data disalin (timer, hasil modul terakhir, galat 6 jam, poll cf-guard),
 #    karena cek-all.txt hanya dibuat sekali sehari (06:00) dan bisa sudah usang.
+# v3 (11 Des 2026):
+#  - data perilaku IP untuk AI hanya IP yang aktif 3 hari terakhir (ip-behavior.csv). Data 30 hari diganti ringkasan tren
+#    ip-sejarah-30hari.txt, supaya IP yang sudah lama diam tidak lagi muncul sebagai "paling mencurigakan" dan disarankan
+#    diblokir (temuan 10 Des: 4 IP berumur 2-3 minggu, salah satunya GPTBot resmi).
+#  - ip-behavior.csv diperkaya cek-ip.py --perkaya: kolom terakhir_jam, crawler (diverifikasi ke daftar resmi), dan isp
+#    dari whois bila kosong (AbuseIPDB hanya mengisi IP yang dicurigai hari itu).
 set -uo pipefail
 D=${SOC_DATA:-/var/lib/soc_ir/data}
 ENVF=${SOC_ENVF:-/etc/web-integrity.env}
@@ -16,38 +22,63 @@ IP_KANTOR=$(sed -nE 's/^IP_KANTOR="?([^"]*)"?$/\1/p' "$ENVF" 2>/dev/null | tail 
 export IP_KANTOR
 
 # ------------------------------------------------------------------ perilaku IP (tanpa IP kantor saat ini)
+rm -f "$D/ip-behavior-30hari.csv"          # v3: diganti ringkasan ip-sejarah-30hari.txt
 SRC_BEH="$(ls -t /root/ip-behavior-*.csv 2>/dev/null | head -1)"
 if [ -n "$SRC_BEH" ] && [ -f "$SRC_BEH" ]; then
-python3 - "$SRC_BEH" "$D/ip-behavior-30hari.csv" "$D/ip-behavior.csv" <<'PY'
-import csv, sys, os, datetime
-src, dst30, dst3 = sys.argv[1:4]
+python3 - "$SRC_BEH" "$D/ip-behavior.csv" "$D/ip-sejarah-30hari.txt" <<'PY'
+import csv, sys, os, datetime, collections
+src, dst3, sejarah = sys.argv[1:4]
 kantor = set(os.environ.get("IP_KANTOR", "").split())
-batas = datetime.datetime.now() - datetime.timedelta(days=3)
+sekarang = datetime.datetime.now()
+batas = sekarang - datetime.timedelta(days=3)
 with open(src, newline="") as f:
     r = csv.DictReader(f)
     kolom = r.fieldnames
     semua = [x for x in r if (x.get("ip") or "") not in kantor and "kantor" not in (x.get("saran") or "").lower()]
-baru = []
-for x in semua:
+def waktu(x):
     try:
-        t = datetime.datetime.strptime((x.get("terakhir") or "")[:16], "%Y-%m-%d %H:%M")
+        return datetime.datetime.strptime((x.get("terakhir") or "")[:16], "%Y-%m-%d %H:%M")
     except ValueError:
-        continue
-    if t >= batas:
-        baru.append(x)
-for dst, rows in ((dst30, semua), (dst3, baru)):
-    with open(dst, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=kolom)
-        w.writeheader()
-        w.writerows(rows)
+        return None
+baru = [x for x in semua if (waktu(x) or datetime.datetime.min) >= batas]
+with open(dst3, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=kolom)
+    w.writeheader()
+    w.writerows(baru)
+def skor(x):
+    try:
+        return int(x.get("skor") or 0)
+    except ValueError:
+        return 0
+jenis = collections.Counter((x.get("label") or "?") for x in semua)
+with open(sejarah, "w") as f:
+    f.write("SEJARAH 30 HARI - hanya untuk melihat tren. IP di sini TIDAK boleh dimasukkan ke 'IP paling mencurigakan'\n"
+            "dan TIDAK boleh disarankan diblokir. IP yang aktif 3 hari terakhir ada di ip-behavior.csv.\n")
+    f.write("Dibuat %s dari %s: %d IP dalam 30 hari, %d di antaranya aktif 3 hari terakhir.\n\n" % (
+        sekarang.strftime("%Y-%m-%d %H:%M"), os.path.basename(src), len(semua), len(baru)))
+    f.write("Jumlah IP per jenis (30 hari):\n")
+    for k, n in jenis.most_common(12):
+        f.write("  %4d  %s\n" % (n, k))
+    f.write("\n10 IP skor tertinggi dalam 30 hari (kolom terakhir = kapan terakhir terlihat):\n")
+    for x in sorted(semua, key=lambda x: -skor(x))[:10]:
+        f.write("  %-39s skor %-4s %-30s terakhir %s\n" % (x.get("ip"), x.get("skor"), (x.get("label") or "")[:30],
+                                                            x.get("terakhir") or "-"))
 PY
-rapikan "$D/ip-behavior-30hari.csv"; rapikan "$D/ip-behavior.csv"
+# perkaya: terakhir_jam, crawler terverifikasi, isp dari whois (maks ~3 menit; gagal = data tetap dipakai apa adanya)
+if timeout 200 python3 /var/opt/script/tools/cek-ip.py --perkaya "$D/ip-behavior.csv" "$D/ip-behavior.csv.baru" >/dev/null 2>&1 \
+   && [ -s "$D/ip-behavior.csv.baru" ]; then
+  mv -f "$D/ip-behavior.csv.baru" "$D/ip-behavior.csv"
+else
+  rm -f "$D/ip-behavior.csv.baru"
+fi
+rapikan "$D/ip-behavior.csv"; rapikan "$D/ip-sejarah-30hari.txt"
 fi
 
 # ip-report.txt: diberi catatan di atasnya supaya IP kantor saat ini tidak dibaca sebagai pelaku
 SRC_REP="$(ls -t /root/ip-report-*.txt 2>/dev/null | head -1)"
 if [ -n "$SRC_REP" ] && [ -f "$SRC_REP" ]; then
   { echo "# Catatan soc_ir-data: laporan ini dibuat $(stat -c '%y' "$SRC_REP" | cut -c1-16)."
+    echo "# Cakupan laporan ini 30 hari, hanya untuk tren. Bagian 'IP paling mencurigakan' HANYA dari ip-behavior.csv (3 hari)."
     echo "# IP kantor/admin SAAT INI (bukan pelaku, abaikan bila muncul di bawah): ${IP_KANTOR:-(kosong)}"
     echo; cat "$SRC_REP"; } > "$D/ip-report.txt"
   rapikan "$D/ip-report.txt"

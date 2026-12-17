@@ -45,8 +45,16 @@ L | grep -E 'GET /(public/site/images|files)/' | awk '{print $1, $4, $7, $9}' | 
 
 command -v column >/dev/null || column() { cat; }   # paket bsdextrautils tidak selalu terpasang
 echo; echo "== 6. Sesi OJS aktif: user, IP, aktivitas terakhir"
-mysql -N -B "$OJS_DB" -e "SELECT s.user_id,u.username,s.ip_address,FROM_UNIXTIME(s.last_used),LEFT(s.user_agent,50)
- FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL ORDER BY s.last_used DESC LIMIT 40" 2>&1 | column -t -s$'\t'
+# Kolom waktu sesi berbeda antar versi OJS: 3.5 memakai tabel sesi gaya Laravel (last_activity), 3.3/3.4 memakai last_used.
+# Nama kolom dibaca dari information_schema supaya kueri tidak galat di versi mana pun.
+SESI_KOL=$(mysql -N -B "$OJS_DB" -e "SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE()
+ AND table_name='sessions' AND column_name IN ('last_activity','last_used') ORDER BY column_name='last_activity' DESC LIMIT 1" 2>/dev/null)
+if [ -n "$SESI_KOL" ]; then
+  mysql -N -B "$OJS_DB" -e "SELECT s.user_id,u.username,s.ip_address,FROM_UNIXTIME(s.$SESI_KOL),LEFT(s.user_agent,50)
+ FROM sessions s LEFT JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL ORDER BY s.$SESI_KOL DESC LIMIT 40" 2>&1 | column -t -s$'\t'
+else
+  echo "(tabel sessions di $OJS_DB tidak punya kolom last_activity/last_used, seksi ini dilewati)"
+fi
 
 echo; echo "== 7. Admin OJS: login terakhir (cocokkan dengan known_admins.txt)"
 mysql -N -B "$OJS_DB" -e "SELECT DISTINCT u.user_id,u.username,u.email,u.date_registered,u.date_last_login,u.disabled
@@ -259,8 +267,13 @@ def mysql(db, sql):
 
 def accounts_by_ip():
     acc = collections.defaultdict(set)
-    for r in mysql(os.environ.get("OJS_DB", "ojs"), "SELECT s.ip_address, u.username, FROM_UNIXTIME(s.last_used) FROM sessions s "
-                                   "JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL"):
+    ojs_db = os.environ.get("OJS_DB", "ojs")
+    # OJS 3.5: last_activity (tabel sesi gaya Laravel); OJS 3.3/3.4: last_used
+    kol = [r[0] for r in mysql(ojs_db, "SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() "
+                                       "AND table_name='sessions' AND column_name IN ('last_activity','last_used') "
+                                       "ORDER BY column_name='last_activity' DESC LIMIT 1")]
+    for r in (mysql(ojs_db, "SELECT s.ip_address, u.username, FROM_UNIXTIME(s.%s) FROM sessions s "
+                            "JOIN users u ON u.user_id=s.user_id WHERE s.user_id IS NOT NULL" % kol[0]) if kol else []):
         if len(r) >= 3:
             acc[r[0]].add(("OJS-sesi", r[1], r[2]))
     # database WordPress dikenali dari tabel *_usermeta (tidak bergantung awalan nama database; WP_DB_LIKE opsional)
