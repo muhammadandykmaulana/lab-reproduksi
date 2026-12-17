@@ -125,6 +125,12 @@ IOC='hash_equals[[:space:]]*\([^)]{0,60}\$_GET\[.t.\]|<<S>>|GH_R0_EXEC|SSInjecti
 IOC_MARK='<<S>>|GH_R0_EXEC|SSInjection|wordpress-svc\.internal|gs-netcat|gsocket|slot gacor'
 SIG='0xNix Encrypted Code|SPLIT&ENCRYPTed|yoibre\.com|aHR0cHM6Ly95b2li'
 IOC="$IOC|$SIG"; IOC_MARK="$IOC_MARK|$SIG"
+ioc_baris() {  # $1 = pola, $2 = berkas -> nomor baris pertama yang cocok dan BUKAN baris komentar
+  grep -niE "$1" "$2" 2>/dev/null | awk '{ n = $0; sub(/:.*/, "", n); t = substr($0, length(n) + 2); sub(/^[[:space:]]+/, "", t)
+    tutup = (t !~ /\*\// || (t ~ /\*\/[[:space:]]*$/ && gsub(/\*\//, "&", t) == 1))   # tidak ada kode sesudah */
+    komentar = ((t ~ /^\*/ || t ~ /^\/\*/) && tutup) || ((t ~ /^\/\// || (t ~ /^#/ && t !~ /^#\[/)) && t !~ /\?>/)
+    if (!komentar) { print n; exit } }'
+}
 # v3.1: daftar berkas yang sudah ada di baseline (untuk membedakan berkas BARU dari berkas BERUBAH)
 cut -c67- "$HASHDB" 2>/dev/null | sort -u > "$CURR.known"
 while IFS= read -r f; do
@@ -134,17 +140,24 @@ while IFS= read -r f; do
     */cache/t_compile/*|*/cache/fc-*|*/bootstrap/cache/*) : ;;       # cache OJS (Smarty) dan Laravel yang sah
     */classes/migration/upgrade/*) : ;;                             # migrasi upgrade OJS/PKP (kode inti, bukan folder data)
     *.l10n.php) : ;;
+    */wp-includes/fonts/class-wp-font-collection.php|*/wp-includes/fonts/class-wp-font-face-resolver.php|\
+    */wp-includes/fonts/class-wp-font-face.php|*/wp-includes/fonts/class-wp-font-library.php|\
+    */wp-includes/fonts/class-wp-font-utils.php) : ;;               # v3.3: Font Library inti WordPress 6.5+
     */uploads/*.php|*/cache/*.php|*/images/*.php|*/upgrade/*.php|*/fonts/*.php|*/languages/*.php|*/files/*.php|*/public/*.php|*/ijazah/*.php)
       [[ "$f" == */index.php ]] || add "PHP DI FOLDER DATA: $f";;
   esac
   # pola fungsi PHP hanya berarti di file PHP; di JS/lainnya cukup penanda khas serangan kita
   case "$f" in
-    *.php|*.phtml|*.phar|*.inc|*.pht|*.php[0-9]) re="$IOC" ;;
-    *) re="$IOC_MARK" ;;
+    *.php|*.phtml|*.phar|*.inc|*.pht|*.php[0-9]) re="$IOC"; re_tanda="$IOC_MARK|togel" ;;
+    *) re="$IOC_MARK"; re_tanda="$IOC_MARK" ;;
   esac
   if grep -qiE "$re" "$f" 2>/dev/null; then
-    ln=$(grep -niE -m1 "$re" "$f" 2>/dev/null); ln="${ln%%:*}"
-    add "IOC: $f (baris ${ln:-?})"
+    # v3.3 (16 Des 2026): dokumentasi WordPress 7.x menulis `$_POST` di antara backtick di baris komentar, sehingga
+    # 101 berkas inti yang sah ikut ditandai setelah pembaruan. Baris komentar (* atau /* tanpa kode sesudah */, // atau # tanpa ?>)
+    # tidak bisa menjalankan kode, jadi pola kode di sana dilewati. Penanda khas (IOC_MARK, togel) tetap dihitung.
+    ln=$(ioc_baris "$re" "$f")
+    [ -n "$ln" ] || { ln=$(grep -niE -m1 "$re_tanda" "$f" 2>/dev/null); ln="${ln%%:*}"; }
+    [ -n "$ln" ] && add "IOC: $f (baris $ln)"
   fi
     # v3.1 heuristik webshell: S1 uji 29 Nov 2026 lolos karena perintah dijalankan lewat variabel, bukan langsung dari $_GET/$_POST
   case "$f" in *.php|*.phtml|*.phar|*.inc|*.pht|*.php[0-9])
