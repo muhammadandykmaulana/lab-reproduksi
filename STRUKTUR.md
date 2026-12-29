@@ -109,7 +109,7 @@ skripsi-lab/
 │   └── fw.sh                      aturan firewall (manual)
 │
 ├── uji/
-│   └── uji-skripsi.py             alat uji skripsi: K1-K11, 9 skenario + R1, ambil log harian, metrik, rekap Bab IV
+│   └── uji-skripsi.py             alat uji skripsi: K1-K11, 9 skenario + R1, rekap trafik harian, rekap Bab IV
 ├── jadwal/
 │   ├── lab-reproduksi.cron        sumber semua baris cron
 │   ├── lab-web-integrity.*        timer M1 tiap jam
@@ -188,7 +188,7 @@ Semua skrip dari `modul/`, `pencegahan/`, `pendukung/`, dan `uji/` disalin ke sa
 ├── arsip-log/nginx/           arsip log Nginx (arsip-log.sh)
 └── script/
     ├── known_admins.txt       admin OJS yang dikenal (M1)
-    └── uji-skripsi/           data uji-skripsi.py: hasil.csv (+ hasil.versi), harian.json, baseline-arsip/ (log ber-SHA-256)
+    └── uji-skripsi/           data uji-skripsi.py: hasil.csv (+ hasil.versi), harian.json, bukti/, sumber/, baseline-arsip/ (log ber-SHA-256)
 
 /var/lib/
 ├── freeze/FREEZE              kalau berkas ini ada, semua tindakan otomatis berhenti (freeze.sh)
@@ -324,7 +324,7 @@ flowchart LR
   UW -. "akses uji" .-> UL
   L3 --> UD
   L3 -- "sesudah lolos" --> D
-  US -- "skenario S/N/W" --> UW
+  US -- "skenario S dan N" --> UW
   PL --> AR
   PL --> PN --> DATA --> BAB4
   US --> BAB4

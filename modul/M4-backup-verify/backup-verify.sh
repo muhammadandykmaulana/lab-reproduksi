@@ -4,9 +4,12 @@
 # v3 (7 Des 2026): dump pg_dumpall ("cluster dump", mis. supabase_pg) dikenali sebagai PostgreSQL; uji pulih melewati
 #     dump yang memuat CREATE DATABASE/USE/GRANT/SET GLOBAL lalu memakai dump berikutnya; FAIL "backup basi" untuk
 #     database yang sudah tidak ada atau masuk SKIP_DBS diberi penjelasan dan cara menyelesaikannya.
+# v4 (29 Des 2026): batas umur backup tingkat 1 menjadi 24 jam, sama dengan batas RPO di skripsi (sebelumnya 30), sehingga
+#     situs yang gagal dibackup malam ini langsung ketahuan. Zip VPS tetap 30 jam (MAX_JAM_VPS). Folder dari lingkungan
+#     didahulukan atas /etc/web-integrity.env, supaya skenario S4 tidak pernah membaca folder backup asli.
 # Rancangan: Skripsi Bab III bagian D.8 dan Gambar 3.3 (verifikasi sebelum pengiriman dan rotasi).
 # Pemeriksaan per kelompok berkas (nama tanpa tanggal, mis. "jurnal-web.zip", "wp_utama.sql.gz"):
-#   umur berkas terbaru < MAX_JAM (30); keutuhan (gzip -t, tar -tzf, unzip -tq, penutup "Dump completed" pada dump SQL);
+#   umur berkas terbaru < MAX_JAM (24; zip VPS MAX_JAM_VPS, 30); keutuhan (gzip -t, tar -tzf, unzip -tq, penutup "Dump completed" pada dump SQL);
 #   rasio ukuran terhadap rata-rata 7 backup sebelumnya (< 50% = mencurigakan); izin berkas; ruang disk partisi (>= 90%).
 # Pakai (root):
 #   backup-verify.sh                    verifikasi harian
@@ -22,6 +25,7 @@
 # dan rotasi oleh cek-disk.py hanya berjalan bila penanda hari ini ada (Gambar 3.3).
 # Folder: BACKUP_WEB_DIR (bawaan /var/opt/BACKUP/web), BACKUP_DB_DIR (/var/opt/BACKUP/DB), BACKUP_VPS_DIR (/var/opt/BACKUP/vps)
 # Semua dibaca dari /etc/web-integrity.env, jadi lokasi backup VPS yang lain cukup diisi di sana, mis. BACKUP_VPS_DIR=/home/USER/backup-vps.
+# Urutan yang dipakai: variabel lingkungan, lalu /etc/web-integrity.env, lalu nilai bawaan.
 # BV_LEWATI="pola1 pola2" (opsional): kelompok berkas yang sengaja tidak diperiksa (glob nama tanpa tanggal),
 #   mis. BV_LEWATI="tele.*-web.zip" untuk situs yang memang tidak dibackup harian. Dicetak sebagai [INFO].
 #   Backup database salinan uji (uji_*) dan sisa uji pulih (zz_restore_test_*) selalu dilewati: salinan bisa dihapus
@@ -29,12 +33,14 @@
 # Keluaran [ OK ]/[WARN]/[FAIL]; kode keluar 1 bila ada FAIL. Kirim ke Telegram lewat notify-run.sh.
 set -uo pipefail
 export LC_ALL=C
+_WD=${BACKUP_WEB_DIR:-}; _DD=${BACKUP_DB_DIR:-}; _VD=${BACKUP_VPS_DIR:-}; _SD=${BV_STATE_DIR:-}; _MJ=${MAX_JAM:-}; _MV=${MAX_JAM_VPS:-}
 [ -f /etc/web-integrity.env ] && . /etc/web-integrity.env
-WEB=${BACKUP_WEB_DIR:-/var/opt/BACKUP/web}
-DB=${BACKUP_DB_DIR:-/var/opt/BACKUP/DB}
-VPS=${BACKUP_VPS_DIR:-/var/opt/BACKUP/vps}
-MAX_JAM=${MAX_JAM:-30}
-STATE_DIR=${BV_STATE_DIR:-/var/lib/backup-verify}
+WEB=${_WD:-${BACKUP_WEB_DIR:-/var/opt/BACKUP/web}}
+DB=${_DD:-${BACKUP_DB_DIR:-/var/opt/BACKUP/DB}}
+VPS=${_VD:-${BACKUP_VPS_DIR:-/var/opt/BACKUP/vps}}
+STATE_DIR=${_SD:-${BV_STATE_DIR:-/var/lib/backup-verify}}
+MAX_JAM=${_MJ:-${MAX_JAM:-24}}
+MAX_JAM_VPS=${_MV:-${MAX_JAM_VPS:-30}}   # zip VPS dibuat 02:30, jadi umurnya sudah hampir 24 jam saat diperiksa sesudah backup 00:10
 RESTORE=0
 PENUH=${BV_PENUH:-0}
 BESAR=$(( ${BV_BESAR_GB:-5} * 1073741824 ))
@@ -106,10 +112,11 @@ if [ "${BERKAS_MODE:-0}" = 1 ]; then
   fi
   fail "$(basename "$f") $alasan"; exit 1
 fi
-echo "== backup-verify $(hostname) $(date '+%F %T'), batas umur ${MAX_JAM} jam =="
+echo "== backup-verify $(hostname) $(date '+%F %T'), batas umur ${MAX_JAM} jam (zip VPS ${MAX_JAM_VPS} jam) =="
 for dir in "$WEB" "$DB" "$VPS"; do
   [ -d "$dir" ] || { [ "$dir" = "$VPS" ] || warn "folder backup $dir tidak ada"; continue; }
   echo "-- $dir"
+  batas=$MAX_JAM; [ "$dir" = "$VPS" ] && batas=$MAX_JAM_VPS
   nb=$(find "$dir" -maxdepth 1 -type f -perm /077 | wc -l); [ "$nb" -gt 0 ] && find "$dir" -maxdepth 1 -type f -perm /077 -exec chmod 600 {} + && echo "[INFO] izin $nb berkas di $dir dirapikan jadi 600 (hanya root)"
   # kelompok = nama berkas tanpa awalan tanggal YYYY_MM_DD- / YYYY-MM-DD-
   find "$dir" -maxdepth 1 -type f \( -name '*.zip' -o -name '*.gz' -o -name '*.tgz' -o -name '*.sql' \) ! -name '*.partial' -printf '%T@\t%s\t%m\t%p\n' \
@@ -124,9 +131,9 @@ for dir in "$WEB" "$DB" "$VPS"; do
     IFS=$'\t' read -r _ t sz mode f <<< "${baris[0]}"
     umur=$(( ( $(date +%s) - ${t%.*} ) / 3600 ))
     masalah=""
-    if [ "$umur" -ge "$MAX_JAM" ]; then
+    if [ "$umur" -ge "$batas" ]; then
       saran=""; [ "$dir" = "$DB" ] && saran=$(saran_basi "$g" "$f")
-      fail "$g: backup terbaru sudah ${umur} jam, lewat batas ${MAX_JAM} jam ($(basename "$f"))$saran"; masalah=1
+      fail "$g: backup terbaru sudah ${umur} jam, lewat batas ${batas} jam ($(basename "$f"))$saran"; masalah=1
     fi
     alasan=$(cek_isi "$f") || { fail "$(basename "$f"): $alasan"; masalah=1; }
     # rasio ukuran terhadap rata-rata hingga 7 backup sebelumnya

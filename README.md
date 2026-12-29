@@ -52,7 +52,7 @@ lab-reproduksi/
 │   └── umum/             notify-run.sh, freeze.sh, simpan-bukti.py, kumpulkan-bukti.sh
 ├── pencegahan/           L3-trigger-ojs.sh, L4-hardening-db.sh
 ├── pendukung/            backup, cek-disk, cek-all, firewall, arsip log, IP admin, situs salinan
-├── uji/                  uji-skripsi.py (K1-K11, 9 skenario, restore drill R1, metrik)
+├── uji/                  uji-skripsi.py (K1-K11, 9 skenario, restore drill R1, rekap trafik)
 ├── config/               contoh konfigurasi TANPA rahasia (*.example)
 ├── jadwal/               cron dan unit systemd
 ├── demo/                 demo aman di /var/tmp/lab-demo
@@ -465,6 +465,15 @@ baris, tidak pernah isi rahasianya, jadi hasilnya aman ditempel ke chat.
 | Tombol Setujui kadang tidak jalan | Bot persetujuan sama dengan bot notifikasi; pakai token berbeda ([bagian 4.3](#43-bot-persetujuan-t2)) |
 
 ## 13. Riwayat perubahan
+
+**29 Desember 2026**
+
+- `uji-skripsi.py` 2.0: langkah S1-S7, N1-N2, dan R1 serta kedua periode data disamakan dengan Bab III skripsi.
+  Tiap skenario dinilai per butir dari berkas buktinya; penguji hanya mengonfirmasi tangkapan layar dan notifikasi
+  Telegram. Baru: `--trafik`, `--kelas`, `--cuplikan` (contoh log, IP disamarkan), `--asal` (memisahkan IP penguji),
+  dan `--catat-sumber` (untuk R1). `harian.json` lama tetap dipakai; `hasil.csv` lama dipindah otomatis.
+- `backup-verify.sh` v4: batas umur backup web dan database menjadi 24 jam, zip VPS tetap 30 jam (`MAX_JAM_VPS`).
+  Folder dari variabel lingkungan didahulukan atas `/etc/web-integrity.env`.
 
 **24 November 2026**
 
